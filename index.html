@@ -212,7 +212,7 @@
 </div>
                     </div>
 
-                    <span class="font-heading font-black text-xl text-white tracking-wider">ZELO STUDIO</span>
+                    <span class="font-heading font-black text-xl text-white tracking-wider">AURA STUDIOS</span>
                 </div>
 
                 <!-- VOCI DI MENU -->
@@ -226,6 +226,9 @@
                     <a href="#" id="header-tickets-link" class="hidden text-xs font-bold uppercase tracking-wider text-neonCyan hover:text-white transition-colors flex items-center gap-1">
                     <i class="fa-solid fa-shield-halved"></i> Tickets
                     </a>
+                    <button id="moderator-settings-btn" type="button" class="hidden px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-400/40 text-red-300 font-mono text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5">
+                    <i class="fa-solid fa-sliders"></i> Impostazioni Admin
+                    </button>
                 </nav>
 
                 <!-- AREA UTENTE E DISCORD -->
@@ -1340,7 +1343,7 @@
 
     <!-- SCRIPT FIREBASE AUTH & MODALE LOGIN/SIGNUP -->
     <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
     import { getAuth, setPersistence, browserLocalPersistence, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, deleteUser } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
 
     const firebaseConfig = {
@@ -1361,23 +1364,61 @@
     });
 
     const MODERATOR_EMAILS = [
-        "zelogoty@proton.me",
+        "zelogoty.business@gmail.com",
         "altroadmin@dominio.com"
     ];
 
-    const WORKER_EMAILS = [
-        "gabryx.uefn@gmail.com"
+    const DEFAULT_WORKER_EMAILS = [
+        "marco@dominio.com"
     ];
 
-    const BUILDERS_CONFIG = [
-        { id: "builder_1", nome: "Zelo", email: "zelogoty@proton.me" },
-        { id: "builder_2", nome: "Gabryx", email: "gabryx.uefn@gmail.com" }
+    const DEFAULT_BUILDERS_CONFIG = [
+        {
+            id: "builder_1",
+            nome: "Zelo",
+            email: "zelogoty.business@gmail.com",
+            link: "https://esempio.com/link-zelo"
+        },
+        {
+            id: "builder_2",
+            nome: "Marco",
+            email: "marco@dominio.com",
+            link: "https://esempio.com/link-marco"
+        }
     ];
 
-    // Configurazione EmailJS completa con i tuoi dati
     const EMAILJS_PUBLIC_KEY = "qMh6-I4FlyAqIYy6l";
     const EMAILJS_SERVICE_ID = "service_ml6k1gf";
     const EMAILJS_TEMPLATE_ID = "template_j0nwqjl";
+
+    // URL Webhook opzionale preconfigurato per il canale Discord delle recensioni
+    const DISCORD_REVIEWS_WEBHOOK_URL = "";
+
+    const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
+
+    function caricaWorkerEmails() {
+        const salvati = JSON.parse(localStorage.getItem('zelo_worker_emails') || 'null');
+        return Array.isArray(salvati) ? salvati : [...DEFAULT_WORKER_EMAILS];
+    }
+
+    function salvaWorkerEmails(lista) {
+        localStorage.setItem('zelo_worker_emails', JSON.stringify(lista));
+    }
+
+    function caricaBuildersConfig() {
+        const salvati = JSON.parse(localStorage.getItem('zelo_builders_config') || 'null');
+        if (Array.isArray(salvati) && salvati.length > 0) {
+            return salvati;
+        }
+        return DEFAULT_BUILDERS_CONFIG.map(b => ({ ...b }));
+    }
+
+    function salvaBuildersConfig(lista) {
+        localStorage.setItem('zelo_builders_config', JSON.stringify(lista));
+    }
+
+    let WORKER_EMAILS = caricaWorkerEmails();
+    let BUILDERS_CONFIG = caricaBuildersConfig();
 
     const extraInclusiPerPiano = {
         'Mappa Light': [],
@@ -1459,16 +1500,23 @@
     const deleteConfirmCheck = document.getElementById('delete-confirm-check');
 
     const headerTicketsLink = document.getElementById('header-tickets-link');
-    const ticketSection = document.getElementById('ticket-section'); 
+    let moderatorSettingsBtn = document.getElementById('moderator-settings-btn');
+    const ticketSection = document.getElementById('ticket-section');
     const closeTicketSectionBtn = document.getElementById('close-ticket-section-btn');
-    const openTicketBtn = document.getElementById('open-ticket-section-btn'); 
+    const openTicketBtn = document.getElementById('open-ticket-section-btn');
     const chatMessagesContainer = document.getElementById('chat-messages-container');
     const chatReplyInput = document.getElementById('chat-reply-input');
     const chatSendBtn = document.getElementById('chat-send-btn');
     const ticketUserChatView = document.getElementById('ticket-user-chat-view');
     const ticketListContainer = document.getElementById('ticket-list-container');
 
+    let chatFileInput = document.getElementById('chat-file-input');
+    let chatAttachBtn = document.getElementById('chat-attach-btn');
+    let pendingAttachment = null;
+
     let currentActiveTicketId = null;
+    let isViewingHistoryTicket = false;
+    let selectedReviewRating = 0;
 
     const menuBtnAddAccount = document.getElementById('menu-btn-add-account');
     const menuBtnSwitchAccount = document.getElementById('menu-btn-switch-account');
@@ -1476,8 +1524,140 @@
 
     let isLoginMode = true;
 
+    function isCurrentUserModerator() {
+        const user = auth.currentUser;
+        return Boolean(user && MODERATOR_EMAILS.includes(user.email));
+    }
+
+    function trovaContenitorePrincipale() {
+        return (
+            document.querySelector('main') ||
+            document.getElementById('main-content') ||
+            document.querySelector('.main-content') ||
+            (ticketSection && ticketSection.parentElement) ||
+            document.body
+        );
+    }
+
+    function calcolaOffsetSidebarDesktop() {
+        if (window.innerWidth < 1024) return 0;
+
+        const sidebar = document.querySelector(
+            'aside, [id*="sidebar"], [class*="sidebar"], nav[aria-label*="Sidebar"], nav[aria-label*="sidebar"]'
+        );
+        if (!sidebar) return 0;
+
+        const rect = sidebar.getBoundingClientRect();
+        const style = window.getComputedStyle(sidebar);
+        const isFixedOrSticky = style.position === 'fixed' || style.position === 'sticky';
+
+        if (isFixedOrSticky && rect.left <= 20 && rect.width > 0 && rect.width < window.innerWidth * 0.6) {
+            return Math.ceil(rect.width) + 16;
+        }
+        return 0;
+    }
+
+    function inizializzaPulsanteImpostazioniModeratori() {
+        if (!moderatorSettingsBtn && headerTicketsLink && headerTicketsLink.parentNode) {
+            moderatorSettingsBtn = document.createElement('button');
+            moderatorSettingsBtn.id = 'moderator-settings-btn';
+            moderatorSettingsBtn.type = 'button';
+            moderatorSettingsBtn.className = 'hidden px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-400/40 text-red-300 font-mono text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5';
+            moderatorSettingsBtn.innerHTML = '<i class="fa-solid fa-sliders"></i> Impostazioni Admin';
+            headerTicketsLink.parentNode.insertBefore(moderatorSettingsBtn, headerTicketsLink.nextSibling);
+        }
+
+        if (moderatorSettingsBtn && !moderatorSettingsBtn.dataset.bound) {
+            moderatorSettingsBtn.dataset.bound = 'true';
+            moderatorSettingsBtn.addEventListener('click', () => {
+                if (!isCurrentUserModerator()) {
+                    alert("Accesso riservato ai moderatori.");
+                    return;
+                }
+                renderImpostazioniModeratori();
+                const sec = document.getElementById('moderator-settings-section');
+                if (sec) {
+                    sec.classList.remove('hidden');
+                    const y = sec.getBoundingClientRect().top + window.scrollY - 80;
+                    window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+                }
+            });
+        }
+    }
+
+    function aggiornaVisibilitaPulsanteModeratori() {
+        inizializzaPulsanteImpostazioniModeratori();
+        if (!moderatorSettingsBtn) return;
+
+        if (isCurrentUserModerator()) {
+            moderatorSettingsBtn.classList.remove('hidden');
+        } else {
+            moderatorSettingsBtn.classList.add('hidden');
+        }
+    }
+
     function getLimiteMassimoTemi() {
         return limitiTemiPerPiano[nomePiano] || 2;
+    }
+
+    function getDiscordWebhookUrl() {
+        const salvato = (localStorage.getItem('zelo_discord_reviews_webhook') || '').trim();
+        return salvato || DISCORD_REVIEWS_WEBHOOK_URL.trim();
+    }
+
+    function caricaWebhooksSalvati() {
+        const lista = JSON.parse(localStorage.getItem('zelo_discord_webhooks') || '[]');
+        const attuale = getDiscordWebhookUrl();
+        if (attuale && !lista.some(item => item.url === attuale)) {
+            lista.unshift({
+                id: 'webhook_attivo',
+                nome: 'Webhook Attivo',
+                url: attuale
+            });
+        }
+        return lista;
+    }
+
+    function salvaWebhooksLista(lista) {
+        localStorage.setItem('zelo_discord_webhooks', JSON.stringify(lista));
+    }
+
+    function aggiornaStatoPianiUtente(userEmail) {
+        if (!userPlansList) return;
+
+        if (!userEmail) {
+            userPlansList.innerHTML = `<span class="text-gray-500 italic block text-[11px]">Accedi per vedere i piani</span>`;
+            return;
+        }
+
+        const tickets = JSON.parse(localStorage.getItem('zelo_support_tickets') || '[]');
+        const historyTickets = JSON.parse(localStorage.getItem('zelo_tickets_history') || '[]');
+
+        const ticketUtenteAttivo = tickets.filter(t => t.email === userEmail);
+        const ticketUtenteStorico = historyTickets.filter(t => t.email === userEmail);
+
+        if (ticketUtenteAttivo.length > 0) {
+            const ultimoTicket = ticketUtenteAttivo[ticketUtenteAttivo.length - 1];
+            userPlansList.innerHTML = `
+                <div id="plan-chat-trigger" class="p-2 rounded bg-neonCyan/10 border border-neonCyan/30 text-[11px] text-neonCyan font-bold flex justify-between items-center cursor-pointer hover:bg-neonCyan/20 transition-all">
+                    <span><i class="fa-solid fa-box-open mr-1"></i> ${ultimoTicket.piano}</span>
+                    <span class="underline text-[10px]">Apri Sezione Ticket</span>
+                </div>
+            `;
+
+            document.getElementById('plan-chat-trigger').addEventListener('click', () => {
+                profileDropdownMenu.classList.add('hidden');
+                mostraSezioneTickets();
+            });
+        } else if (ticketUtenteStorico.length > 0) {
+            userPlansList.innerHTML = `
+                <span class="text-gray-400 italic block text-[11px]">Nessun piano attivo (apri un ticket per attivarlo)</span>
+            `;
+        } else {
+            userPlansList.innerHTML = `
+                <span class="text-gray-500 italic block text-[11px]">Nessun piano attivo</span>
+            `;
+        }
     }
 
     window.apriConfiguratore = function() {
@@ -1683,10 +1863,10 @@
         if (elPiano) elPiano.innerText = nomePiano + ' (' + prezzoBase + '€)';
         if (elStile) elStile.innerText = nomeStile;
         if (elAmbiente) {
-            elAmbiente.innerText = ambientiSelezionati.length > 0 
-                ? ambientiSelezionati.join(', ') 
+            elAmbiente.innerText = ambientiSelezionati.length > 0
+                ? ambientiSelezionati.join(', ')
                 : 'Nessuno';
-        }   
+        }
         if (elExtra) elExtra.innerText = listaExtraText.length > 0 ? listaExtraText.join(', ') : 'Nessuno';
 
         const elementiTotale = [
@@ -1739,7 +1919,7 @@
             modal.classList.remove('hidden');
         });
     }
-    
+
     if (closeBtn) closeBtn.addEventListener('click', () => modal.classList.add('hidden'));
 
     if (closeVerifyNoticeBtn) {
@@ -1755,7 +1935,7 @@
     function setAuthMode(isLogin) {
         isLoginMode = isLogin;
         if (verifyEmailNotice) verifyEmailNotice.classList.add('hidden');
-        
+
         if (isLogin) {
             tabLogin.className = "flex-1 pb-3 text-xs font-bold uppercase tracking-wider text-neonCyan border-b-2 border-neonCyan transition-all cursor-pointer";
             tabSignup.className = "flex-1 pb-3 text-xs font-bold uppercase tracking-wider text-gray-400 hover:text-white transition-all cursor-pointer";
@@ -1774,7 +1954,7 @@
             const email = document.getElementById('auth-email').value;
             const password = passwordInput.value;
 
-            if(!email || !password) {
+            if (!email || !password) {
                 alert("Per favore, compila tutti i campi!");
                 return;
             }
@@ -1866,6 +2046,751 @@
         });
     }
 
+    function generaRecensioneCasuale() {
+        const stelle = Math.floor(Math.random() * 5) + 1;
+        const piani = ['Mappa Light', 'Mappa Basic', 'Mappa Perfect', 'Mappa Ultimate'];
+        const piano = piani[Math.floor(Math.random() * piani.length)];
+        const builder = BUILDERS_CONFIG.length > 0
+            ? BUILDERS_CONFIG[Math.floor(Math.random() * BUILDERS_CONFIG.length)].nome
+            : 'Zelo';
+        const clienti = ['cliente.test1@dominio.com', 'player99@dominio.com', 'buyer.demo@dominio.com'];
+        const clienteEmail = clienti[Math.floor(Math.random() * clienti.length)];
+        const commenti = [
+            'Mappa consegnata velocissima e ottimizzata benissimo!',
+            'Ottimo lavoro, cieli e stile esattamente come li avevo chiesti.',
+            'Molto soddisfatto del risultato finale, consigliato.',
+            'Buona qualità generale e supporto rapido nel ticket.'
+        ];
+        const commento = commenti[Math.floor(Math.random() * commenti.length)];
+
+        return {
+            id: Date.now(),
+            clienteEmail: clienteEmail,
+            piano: piano,
+            builderNome: builder,
+            stelle: stelle,
+            commento: `[TEST CASUALE] ${commento}`,
+            data: new Date().toLocaleDateString('it-IT')
+        };
+    }
+
+    // SEZIONE IMPOSTAZIONI DISPONIBILE SOLO PER I MODERATORI
+    function renderImpostazioniModeratori() {
+        const existingSection = document.getElementById('moderator-settings-section');
+        if (existingSection) {
+            existingSection.remove();
+        }
+
+        if (!isCurrentUserModerator()) {
+            return;
+        }
+
+        const targetContainer = trovaContenitorePrincipale();
+        const sidebarOffset = calcolaOffsetSidebarDesktop();
+        const webhooksLista = caricaWebhooksSalvati();
+        const webhookAttivo = getDiscordWebhookUrl();
+
+        const section = document.createElement('section');
+        section.id = 'moderator-settings-section';
+        section.className = 'mt-8 bg-white/5 border border-red-400/30 rounded-3xl p-5 md:p-6 text-white space-y-6 min-w-0 w-full relative z-10 box-border';
+        if (sidebarOffset > 0) {
+            section.style.marginLeft = `${sidebarOffset}px`;
+            section.style.width = `calc(100% - ${sidebarOffset}px)`;
+        }
+
+        section.innerHTML = `
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-white/10 pb-4">
+                <div>
+                    <span class="text-[10px] font-mono uppercase tracking-wider text-red-400 font-bold block">
+                        <i class="fa-solid fa-shield-halved mr-1"></i> Canale Impostazioni Moderatori
+                    </span>
+                    <h3 class="text-lg font-bold text-white mt-0.5">Impostazioni Lavoratori, Webhook e Link</h3>
+                </div>
+                <span class="text-[11px] font-mono text-gray-400">Visibile solo ai moderatori</span>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 min-w-0">
+                <!-- EMAIL LAVORATORI -->
+                <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
+                    <h4 class="text-sm font-bold text-neonCyan flex items-center gap-2">
+                        <i class="fa-solid fa-hammer"></i> Email dei Lavoratori
+                    </h4>
+                    <p class="text-[11px] text-gray-400">
+                        Scegli quali email hanno accesso come lavoratore ai ticket assegnati.
+                    </p>
+
+                    <div class="flex gap-2 min-w-0">
+                        <input id="mod-new-worker-email" type="email" placeholder="nuovo.lavoratore@dominio.com" class="flex-1 min-w-0 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                        <button type="button" id="mod-add-worker-btn" class="px-3.5 py-2 bg-neonCyan text-darkBg font-bold rounded-xl text-xs hover:opacity-90 transition-all cursor-pointer shrink-0">
+                            Aggiungi
+                        </button>
+                    </div>
+
+                    <div id="mod-workers-list" class="space-y-2 max-h-48 overflow-y-auto pr-1">
+                        ${WORKER_EMAILS.length === 0
+                            ? `<p class="text-xs text-gray-500 italic">Nessuna email lavoratore impostata.</p>`
+                            : WORKER_EMAILS.map(wEmail => `
+                                <div class="flex items-center justify-between gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs min-w-0">
+                                    <span class="font-mono text-yellow-300 truncate">${wEmail.replace(/</g, '&lt;')}</span>
+                                    <button type="button" data-worker-email="${wEmail.replace(/"/g, '&quot;')}" class="mod-remove-worker-btn text-red-400 hover:text-red-300 text-[11px] font-bold cursor-pointer shrink-0">
+                                        <i class="fa-solid fa-trash mr-1"></i> Rimuovi
+                                    </button>
+                                </div>
+                            `).join('')
+                        }
+                    </div>
+                </div>
+
+                <!-- SELEZIONE, GESTIONE E TEST WEBHOOK -->
+                <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
+                    <h4 class="text-sm font-bold text-[#9aa4ff] flex items-center gap-2">
+                        <i class="fa-brands fa-discord"></i> Webhook Storico Recensioni
+                    </h4>
+                    <p class="text-[11px] text-gray-400">
+                        Seleziona o salva il Webhook del canale Discord e testalo con una recensione casuale.
+                    </p>
+
+                    <div class="space-y-2">
+                        <label class="block text-[11px] font-mono text-gray-300">Webhook attivo selezionato</label>
+                        <select id="mod-webhook-select" class="w-full min-w-0 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                            <option value="">-- Nessun Webhook selezionato --</option>
+                            ${webhooksLista.map(wh => `
+                                <option value="${wh.url.replace(/"/g, '&quot;')}" ${wh.url === webhookAttivo ? 'selected' : ''}>
+                                    ${(wh.nome || 'Webhook').replace(/</g, '&lt;')} (${wh.url.slice(0, 42)}...)
+                                </option>
+                            `).join('')}
+                        </select>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                        <input id="mod-new-webhook-name" type="text" placeholder="Nome canale (es. #recensioni)" class="min-w-0 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                        <input id="mod-new-webhook-url" type="url" placeholder="https://discord.com/api/webhooks/..." class="min-w-0 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                    </div>
+
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" id="mod-save-webhook-btn" class="px-3.5 py-2 bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold rounded-xl text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5">
+                            <i class="fa-solid fa-check"></i> Salva e Seleziona Webhook
+                        </button>
+                        <button type="button" id="mod-test-webhook-btn" class="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-darkBg font-bold rounded-xl text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5">
+                            <i class="fa-solid fa-flask"></i> Testa Webhook (Recensione Casual)
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- MODIFICA LINK LAVORATORI -->
+            <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
+                <h4 class="text-sm font-bold text-amber-300 flex items-center gap-2">
+                    <i class="fa-solid fa-link"></i> Link dei Lavoratori (Inviabili in Chat)
+                </h4>
+                <p class="text-[11px] text-gray-400">
+                    Modifica il link, il nome o l'email associata a ciascun lavoratore per il pulsante in chat.
+                </p>
+
+                <div id="mod-builders-links-list" class="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+                    ${BUILDERS_CONFIG.map(b => `
+                        <div class="bg-white/5 border border-white/10 rounded-xl p-3 space-y-2 text-xs min-w-0" data-builder-id="${b.id}">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-bold text-neonCyan truncate">${b.nome.replace(/</g, '&lt;')}</span>
+                                <span class="text-[10px] font-mono text-gray-400 shrink-0">${b.id}</span>
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-mono text-gray-400 mb-1">Nome Lavoratore</label>
+                                <input type="text" class="mod-builder-nome w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.nome || '').replace(/"/g, '&quot;')}">
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-mono text-gray-400 mb-1">Email Lavoratore</label>
+                                <input type="email" class="mod-builder-email w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.email || '').replace(/"/g, '&quot;')}">
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-mono text-gray-400 mb-1">Link Lavoratore</label>
+                                <input type="url" class="mod-builder-link w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.link || '').replace(/"/g, '&quot;')}">
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+
+                <div class="flex justify-end pt-1">
+                    <button type="button" id="mod-save-builders-btn" class="px-4 py-2 bg-neonCyan hover:opacity-90 text-darkBg font-bold rounded-xl text-xs transition-all cursor-pointer inline-flex items-center gap-1.5">
+                        <i class="fa-solid fa-floppy-disk"></i> Salva Link Lavoratori
+                    </button>
+                </div>
+            </div>
+        `;
+
+        if (ticketSection && ticketSection.parentElement === targetContainer) {
+            targetContainer.insertBefore(section, ticketSection.nextSibling);
+        } else {
+            targetContainer.appendChild(section);
+        }
+
+        // Aggiungi email lavoratore
+        const addWorkerBtn = document.getElementById('mod-add-worker-btn');
+        const newWorkerInput = document.getElementById('mod-new-worker-email');
+        if (addWorkerBtn && newWorkerInput) {
+            addWorkerBtn.addEventListener('click', () => {
+                if (!isCurrentUserModerator()) return;
+                const emailVal = newWorkerInput.value.trim().toLowerCase();
+                if (!emailVal || !emailVal.includes('@')) {
+                    alert("Inserisci un'email valida per il lavoratore.");
+                    return;
+                }
+                if (!WORKER_EMAILS.includes(emailVal)) {
+                    WORKER_EMAILS.push(emailVal);
+                    salvaWorkerEmails(WORKER_EMAILS);
+                }
+                newWorkerInput.value = '';
+                renderImpostazioniModeratori();
+                caricaListaTicketAccessibili();
+            });
+        }
+
+        // Rimuovi email lavoratore
+        section.querySelectorAll('.mod-remove-worker-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (!isCurrentUserModerator()) return;
+                const targetEmail = btn.getAttribute('data-worker-email');
+                WORKER_EMAILS = WORKER_EMAILS.filter(e => e !== targetEmail);
+                salvaWorkerEmails(WORKER_EMAILS);
+                renderImpostazioniModeratori();
+                caricaListaTicketAccessibili();
+            });
+        });
+
+        // Seleziona / salva / testa Webhook
+        const webhookSelect = document.getElementById('mod-webhook-select');
+        const newWebhookName = document.getElementById('mod-new-webhook-name');
+        const newWebhookUrl = document.getElementById('mod-new-webhook-url');
+        const saveWebhookBtn = document.getElementById('mod-save-webhook-btn');
+        const testWebhookBtn = document.getElementById('mod-test-webhook-btn');
+
+        if (webhookSelect) {
+            webhookSelect.addEventListener('change', () => {
+                if (!isCurrentUserModerator()) return;
+                const scelto = webhookSelect.value.trim();
+                localStorage.setItem('zelo_discord_reviews_webhook', scelto);
+                renderStoricoRecensioniEDiscord();
+                renderImpostazioniModeratori();
+            });
+        }
+
+        if (saveWebhookBtn) {
+            saveWebhookBtn.addEventListener('click', () => {
+                if (!isCurrentUserModerator()) return;
+                const urlInserito = newWebhookUrl ? newWebhookUrl.value.trim() : '';
+                const nomeInserito = newWebhookName ? newWebhookName.value.trim() : '';
+                const urlSelezionato = webhookSelect ? webhookSelect.value.trim() : '';
+
+                const urlFinale = urlInserito || urlSelezionato;
+                if (urlFinale && !urlFinale.startsWith("https://discord.com/api/webhooks/") && !urlFinale.startsWith("https://discordapp.com/api/webhooks/")) {
+                    alert("Inserisci un URL Webhook Discord valido.");
+                    return;
+                }
+
+                if (urlInserito) {
+                    const listaAttuale = caricaWebhooksSalvati();
+                    const esistenteIndex = listaAttuale.findIndex(w => w.url === urlInserito);
+                    const voce = {
+                        id: esistenteIndex > -1 ? listaAttuale[esistenteIndex].id : `wh_${Date.now()}`,
+                        nome: nomeInserito || (esistenteIndex > -1 ? listaAttuale[esistenteIndex].nome : 'Canale Discord'),
+                        url: urlInserito
+                    };
+                    if (esistenteIndex > -1) {
+                        listaAttuale[esistenteIndex] = voce;
+                    } else {
+                        listaAttuale.unshift(voce);
+                    }
+                    salvaWebhooksLista(listaAttuale);
+                }
+
+                localStorage.setItem('zelo_discord_reviews_webhook', urlFinale);
+                alert(urlFinale ? "Webhook salvato e selezionato!" : "Webhook rimosso.");
+                renderStoricoRecensioniEDiscord();
+                renderImpostazioniModeratori();
+            });
+        }
+
+        if (testWebhookBtn) {
+            testWebhookBtn.addEventListener('click', async () => {
+                if (!isCurrentUserModerator()) return;
+                const urlInserito = newWebhookUrl ? newWebhookUrl.value.trim() : '';
+                const urlSelezionato = webhookSelect ? webhookSelect.value.trim() : '';
+                const urlDaTestare = urlInserito || urlSelezionato || getDiscordWebhookUrl();
+
+                if (!urlDaTestare) {
+                    alert("Seleziona o incolla prima un URL Webhook Discord da testare.");
+                    return;
+                }
+
+                if (urlInserito) {
+                    localStorage.setItem('zelo_discord_reviews_webhook', urlInserito);
+                }
+
+                const recensioneCasuale = generaRecensioneCasuale();
+                await inviaRecensioneADiscord(recensioneCasuale, true);
+            });
+        }
+
+        // Salva link lavoratori
+        const saveBuildersBtn = document.getElementById('mod-save-builders-btn');
+        if (saveBuildersBtn) {
+            saveBuildersBtn.addEventListener('click', () => {
+                if (!isCurrentUserModerator()) return;
+                const cards = section.querySelectorAll('#mod-builders-links-list > div[data-builder-id]');
+                const aggiornati = [];
+
+                cards.forEach(card => {
+                    const id = card.getAttribute('data-builder-id');
+                    const nomeVal = card.querySelector('.mod-builder-nome').value.trim();
+                    const emailVal = card.querySelector('.mod-builder-email').value.trim();
+                    const linkVal = card.querySelector('.mod-builder-link').value.trim();
+
+                    if (emailVal && !WORKER_EMAILS.includes(emailVal) && !MODERATOR_EMAILS.includes(emailVal)) {
+                        WORKER_EMAILS.push(emailVal);
+                    }
+
+                    aggiornati.push({
+                        id: id,
+                        nome: nomeVal || 'Builder',
+                        email: emailVal,
+                        link: linkVal
+                    });
+                });
+
+                BUILDERS_CONFIG = aggiornati;
+                salvaBuildersConfig(BUILDERS_CONFIG);
+                salvaWorkerEmails(WORKER_EMAILS);
+
+                alert("Link e configurazione dei lavoratori salvati!");
+                renderImpostazioniModeratori();
+                caricaListaTicketAccessibili();
+                if (currentActiveTicketId) {
+                    apriConversazioneTicket(currentActiveTicketId, isViewingHistoryTicket);
+                }
+            });
+        }
+    }
+
+    window.addEventListener('resize', () => {
+        if (isCurrentUserModerator() && document.getElementById('moderator-settings-section')) {
+            renderImpostazioniModeratori();
+        }
+    });
+
+    function formattaDimensioneFile(bytes) {
+        if (!bytes && bytes !== 0) return '';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function aggiornaAnteprimaAllegato() {
+        let previewBox = document.getElementById('chat-attachment-preview');
+        if (!pendingAttachment) {
+            if (previewBox) previewBox.remove();
+            return;
+        }
+
+        if (!previewBox && chatReplyInput && chatReplyInput.parentNode) {
+            previewBox = document.createElement('div');
+            previewBox.id = 'chat-attachment-preview';
+            previewBox.className = 'mb-2 px-3 py-2 bg-darkBg border border-neonCyan/40 rounded-xl flex items-center justify-between text-xs text-white';
+            chatReplyInput.parentNode.insertBefore(previewBox, chatReplyInput);
+        }
+
+        if (previewBox) {
+            const isImage = pendingAttachment.type && pendingAttachment.type.startsWith('image/');
+            previewBox.innerHTML = `
+                <div class="flex items-center gap-2 min-w-0">
+                    ${isImage ? `<img src="${pendingAttachment.dataUrl}" alt="${pendingAttachment.name}" class="w-9 h-9 object-cover rounded border border-white/15 shrink-0">` : `<i class="fa-solid fa-file text-neonCyan text-sm shrink-0"></i>`}
+                    <div class="truncate">
+                        <p class="font-bold text-neonCyan truncate">${pendingAttachment.name}</p>
+                        <p class="text-[10px] text-gray-400 font-mono">${formattaDimensioneFile(pendingAttachment.size)}</p>
+                    </div>
+                </div>
+                <button type="button" id="remove-chat-attachment-btn" class="text-red-400 hover:text-red-300 font-bold text-xs ml-2 cursor-pointer shrink-0">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            `;
+
+            const removeBtn = document.getElementById('remove-chat-attachment-btn');
+            if (removeBtn) {
+                removeBtn.addEventListener('click', () => {
+                    pendingAttachment = null;
+                    if (chatFileInput) chatFileInput.value = '';
+                    aggiornaAnteprimaAllegato();
+                });
+            }
+        }
+    }
+
+    function inizializzaControlliAllegatiChat() {
+        if (!chatReplyInput || !chatReplyInput.parentNode) return;
+
+        if (!chatFileInput) {
+            chatFileInput = document.createElement('input');
+            chatFileInput.type = 'file';
+            chatFileInput.id = 'chat-file-input';
+            chatFileInput.accept = 'image/*,.pdf,.zip,.rar,.7z,.txt,.doc,.docx,.xls,.xlsx,.csv';
+            chatFileInput.className = 'hidden';
+            chatReplyInput.parentNode.insertBefore(chatFileInput, chatReplyInput);
+        }
+
+        if (!chatAttachBtn) {
+            chatAttachBtn = document.createElement('button');
+            chatAttachBtn.type = 'button';
+            chatAttachBtn.id = 'chat-attach-btn';
+            chatAttachBtn.title = 'Allega immagine o file';
+            chatAttachBtn.className = 'px-3 py-2 bg-white/10 hover:bg-white/20 text-neonCyan rounded-lg text-xs transition-colors cursor-pointer shrink-0';
+            chatAttachBtn.innerHTML = '<i class="fa-solid fa-paperclip"></i>';
+
+            if (chatSendBtn && chatSendBtn.parentNode === chatReplyInput.parentNode) {
+                chatReplyInput.parentNode.insertBefore(chatAttachBtn, chatSendBtn);
+            } else {
+                chatReplyInput.parentNode.appendChild(chatAttachBtn);
+            }
+        }
+
+        if (!chatAttachBtn.dataset.bound) {
+            chatAttachBtn.dataset.bound = 'true';
+            chatAttachBtn.addEventListener('click', () => {
+                if (isViewingHistoryTicket || chatFileInput.disabled) return;
+                chatFileInput.click();
+            });
+        }
+
+        if (!chatFileInput.dataset.bound) {
+            chatFileInput.dataset.bound = 'true';
+            chatFileInput.addEventListener('change', (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+
+                if (file.size > MAX_FILE_SIZE_BYTES) {
+                    alert("Il file supera il limite massimo consentito di 2 MB.");
+                    chatFileInput.value = '';
+                    return;
+                }
+
+                const reader = new FileReader();
+                reader.onload = () => {
+                    pendingAttachment = {
+                        name: file.name,
+                        type: file.type || 'application/octet-stream',
+                        size: file.size,
+                        dataUrl: reader.result
+                    };
+                    aggiornaAnteprimaAllegato();
+                };
+                reader.onerror = () => {
+                    alert("Errore durante la lettura del file.");
+                    chatFileInput.value = '';
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+    }
+
+    // INVIO RECENSIONE SU CANALE DISCORD TRAMITE WEBHOOK
+    async function inviaRecensioneADiscord(recensione, showAlert = false) {
+        const webhookUrl = getDiscordWebhookUrl();
+        if (!webhookUrl) {
+            if (showAlert) {
+                alert("Inserisci prima l'URL del Webhook del canale Discord.");
+            }
+            return false;
+        }
+
+        if (!webhookUrl.startsWith("https://discord.com/api/webhooks/") && !webhookUrl.startsWith("https://discordapp.com/api/webhooks/")) {
+            if (showAlert) {
+                alert("Inserisci un URL Webhook Discord valido.");
+            }
+            return false;
+        }
+
+        const stelleVisive = "★".repeat(recensione.stelle) + "☆".repeat(5 - recensione.stelle);
+
+        const payload = {
+            username: "Zelo Studio Recensioni",
+            embeds: [
+                {
+                    title: `Nuova Recensione Prodotto • ${recensione.piano}`,
+                    color: 0x00f0ff,
+                    fields: [
+                        { name: "Valutazione", value: `${stelleVisive} (${recensione.stelle}/5)`, inline: true },
+                        { name: "Builder", value: recensione.builderNome || "Non assegnato", inline: true },
+                        { name: "Data", value: recensione.data || new Date().toLocaleDateString('it-IT'), inline: true },
+                        { name: "Cliente", value: recensione.clienteEmail || "Utente", inline: false },
+                        { name: "Commento", value: recensione.commento ? recensione.commento : "*Nessun commento aggiuntivo*", inline: false }
+                    ]
+                }
+            ]
+        };
+
+        try {
+            const response = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+
+            if (showAlert) {
+                alert("Recensione inviata con successo sul canale Discord!");
+            }
+            return true;
+        } catch (err) {
+            console.error("Errore invio recensione su Discord:", err);
+            if (showAlert) {
+                alert("Impossibile inviare la recensione su Discord: verifica il Webhook o eventuali blocchi del browser.");
+            }
+            return false;
+        }
+    }
+
+    window.inviaRecensioneStoricoADiscord = async function(reviewId) {
+        const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
+        const recensione = reviews.find(r => r.id === reviewId);
+        if (!recensione) return;
+        await inviaRecensioneADiscord(recensione, true);
+    }
+
+    // STORICO DI TUTTE LE RECENSIONI + COLLEGAMENTO CANALE DISCORD
+    function renderStoricoRecensioniEDiscord() {
+        if (!ticketSection) return;
+
+        const existingSection = document.getElementById('reviews-history-discord-section');
+        if (existingSection) {
+            existingSection.remove();
+        }
+
+        const user = auth.currentUser;
+        if (!user) return;
+
+        const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
+        const webhookAttuale = getDiscordWebhookUrl();
+        const isMod = isCurrentUserModerator();
+
+        const mediaStelle = reviews.length > 0
+            ? (reviews.reduce((acc, item) => acc + (Number(item.stelle) || 0), 0) / reviews.length).toFixed(1)
+            : "0.0";
+
+        const section = document.createElement('div');
+        section.id = 'reviews-history-discord-section';
+        section.className = 'mt-6 pt-5 border-t border-white/15 space-y-4';
+
+        section.innerHTML = `
+            <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-darkBg border border-white/10 rounded-2xl p-4">
+                <div>
+                    <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                        <i class="fa-solid fa-star text-amber-400"></i> Storico Recensioni
+                        <span class="text-xs font-mono text-amber-300 bg-amber-500/15 border border-amber-400/30 px-2 py-0.5 rounded-full">
+                            ${mediaStelle} / 5 (${reviews.length})
+                        </span>
+                    </h4>
+                    <p class="text-[11px] text-gray-400 mt-0.5">
+                        Tutte le recensioni inviate dagli acquirenti • Stato Discord:
+                        <span class="font-mono ${webhookAttuale ? 'text-green-400' : 'text-gray-500'}">
+                            ${webhookAttuale ? 'Canale collegato' : 'Non collegato'}
+                        </span>
+                    </p>
+                </div>
+
+                ${isMod ? `
+                    <div class="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
+                        <input id="discord-reviews-webhook-input" type="url" value="${webhookAttuale.replace(/"/g, '&quot;')}" placeholder="Incolla qui il Webhook del canale Discord..." class="flex-1 lg:w-72 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                        <button type="button" id="save-discord-webhook-btn" class="px-3.5 py-2 bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold rounded-xl text-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0">
+                            <i class="fa-brands fa-discord"></i> Collega Canale Discord
+                        </button>
+                    </div>
+                ` : ''}
+            </div>
+
+            <div id="reviews-history-list" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${reviews.length === 0
+                    ? `<div class="col-span-full text-xs text-gray-400 italic bg-darkBg/60 border border-white/10 rounded-xl p-4">Nessuna recensione presente nello storico al momento.</div>`
+                    : reviews.map(rev => {
+                        const stelleHtml = [1, 2, 3, 4, 5].map(n =>
+                            `<i class="fa-solid fa-star text-xs ${n <= rev.stelle ? 'text-amber-400' : 'text-gray-600'}"></i>`
+                        ).join('');
+
+                        return `
+                            <div class="bg-darkBg border border-white/10 rounded-xl p-3.5 space-y-2 text-xs">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="flex items-center gap-1.5">
+                                        ${stelleHtml}
+                                        <span class="font-mono text-amber-300 font-bold ml-1">${rev.stelle}/5</span>
+                                    </div>
+                                    <span class="text-[10px] font-mono text-gray-400">${rev.data || ''}</span>
+                                </div>
+                                <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-gray-400">
+                                    <span class="text-neonCyan font-bold truncate">${rev.clienteEmail}</span>
+                                    <span>[${rev.piano}] • Builder: <strong class="text-gray-200">${rev.builderNome || 'N/D'}</strong></span>
+                                </div>
+                                <p class="text-gray-200 whitespace-pre-line bg-white/5 rounded-lg p-2.5">
+                                    ${rev.commento ? rev.commento.replace(/</g, '&lt;').replace(/>/g, '&gt;') : '<span class="italic text-gray-500">Nessun commento lasciato.</span>'}
+                                </p>
+                                ${isMod ? `
+                                    <div class="flex justify-end pt-0.5">
+                                        <button type="button" onclick="inviaRecensioneStoricoADiscord(${rev.id})" class="px-2.5 py-1 bg-[#5865F2]/20 hover:bg-[#5865F2]/35 text-[#9aa4ff] border border-[#5865F2]/40 rounded-lg text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1">
+                                            <i class="fa-brands fa-discord"></i> Invia su Discord
+                                        </button>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `;
+                    }).join('')
+                }
+            </div>
+        `;
+
+        ticketSection.appendChild(section);
+
+        const saveBtn = document.getElementById('save-discord-webhook-btn');
+        const webhookInput = document.getElementById('discord-reviews-webhook-input');
+
+        if (saveBtn && webhookInput && isMod) {
+            saveBtn.addEventListener('click', () => {
+                const val = webhookInput.value.trim();
+                if (val && !val.startsWith("https://discord.com/api/webhooks/") && !val.startsWith("https://discordapp.com/api/webhooks/")) {
+                    alert("Inserisci un URL Webhook Discord valido (es. https://discord.com/api/webhooks/...).");
+                    return;
+                }
+                localStorage.setItem('zelo_discord_reviews_webhook', val);
+                renderStoricoRecensioniEDiscord();
+                renderImpostazioniModeratori();
+                alert(val ? "Canale Discord collegato allo storico recensioni!" : "Collegamento al canale Discord rimosso.");
+            });
+        }
+    }
+
+    // GESTIONE RECENSIONI DOPO L'ACQUISTO DEL PRODOTTO
+    function renderBoxRecensionePendente() {
+        if (!ticketSection) return;
+
+        const existingReviewBox = document.getElementById('pending-review-banner');
+        if (existingReviewBox) {
+            existingReviewBox.remove();
+        }
+
+        const user = auth.currentUser;
+        if (!user) return;
+
+        const pendingReviews = JSON.parse(localStorage.getItem('zelo_pending_reviews') || '[]');
+        const userPending = pendingReviews.find(r => r.clienteEmail === user.email);
+        if (!userPending) return;
+
+        selectedReviewRating = 0;
+
+        const box = document.createElement('div');
+        box.id = 'pending-review-banner';
+        box.className = 'mb-4 p-4 rounded-2xl bg-gradient-to-r from-neonCyan/15 to-amber-500/15 border border-neonCyan/40 text-white space-y-3';
+        box.innerHTML = `
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <span class="text-[10px] font-mono uppercase tracking-wider text-neonCyan font-bold block">
+                        <i class="fa-solid fa-star mr-1"></i> Acquisto completato • ${userPending.piano}
+                    </span>
+                    <h4 class="text-sm font-bold text-white mt-0.5">
+                        Lascia una recensione sul prodotto${userPending.builderNome ? ` realizzato da ${userPending.builderNome}` : ''}:
+                    </h4>
+                </div>
+            </div>
+            <div id="review-stars-selector" class="flex items-center gap-2">
+                ${[1, 2, 3, 4, 5].map(num => `
+                    <button type="button" data-star="${num}" class="review-star-btn text-xl text-gray-500 hover:text-amber-400 transition-colors cursor-pointer" title="${num} ${num === 1 ? 'stella' : 'stelle'}">
+                        <i class="fa-solid fa-star"></i>
+                    </button>
+                `).join('')}
+                <span id="review-star-label" class="text-xs font-mono text-gray-300 ml-2">Seleziona da 1 a 5 stelle</span>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2">
+                <input id="review-comment-input" type="text" placeholder="Scrivi un breve commento sul prodotto (opzionale)..." class="flex-1 bg-darkBg border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                <button type="button" id="submit-product-review-btn" class="px-4 py-2 bg-neonCyan text-darkBg font-bold rounded-xl text-xs hover:opacity-90 transition-all cursor-pointer shrink-0">
+                    Invia Recensione
+                </button>
+            </div>
+        `;
+
+        if (ticketListContainer && ticketListContainer.parentNode) {
+            ticketListContainer.parentNode.insertBefore(box, ticketListContainer);
+        } else {
+            ticketSection.prepend(box);
+        }
+
+        const starBtns = box.querySelectorAll('.review-star-btn');
+        const starLabel = box.querySelector('#review-star-label');
+
+        starBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                selectedReviewRating = Number(btn.getAttribute('data-star'));
+                starBtns.forEach(b => {
+                    const val = Number(b.getAttribute('data-star'));
+                    if (val <= selectedReviewRating) {
+                        b.classList.remove('text-gray-500');
+                        b.classList.add('text-amber-400');
+                    } else {
+                        b.classList.remove('text-amber-400');
+                        b.classList.add('text-gray-500');
+                    }
+                });
+                if (starLabel) {
+                    starLabel.textContent = `${selectedReviewRating} / 5 ${selectedReviewRating === 1 ? 'stella' : 'stelle'}`;
+                }
+            });
+        });
+
+        const submitReviewBtn = box.querySelector('#submit-product-review-btn');
+        if (submitReviewBtn) {
+            submitReviewBtn.addEventListener('click', async () => {
+                if (!selectedReviewRating || selectedReviewRating < 1 || selectedReviewRating > 5) {
+                    alert("Seleziona una valutazione da 1 a 5 stelle prima di inviare la recensione!");
+                    return;
+                }
+
+                const commentInput = box.querySelector('#review-comment-input');
+                const commento = commentInput ? commentInput.value.trim() : '';
+
+                const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
+                const nuovaRecensione = {
+                    id: Date.now(),
+                    ticketId: userPending.ticketId,
+                    clienteEmail: user.email,
+                    piano: userPending.piano,
+                    builderNome: userPending.builderNome || 'Non assegnato',
+                    builderEmail: userPending.builderEmail || null,
+                    stelle: selectedReviewRating,
+                    commento: commento,
+                    data: new Date().toLocaleDateString('it-IT')
+                };
+                reviews.unshift(nuovaRecensione);
+                localStorage.setItem('zelo_product_reviews', JSON.stringify(reviews));
+
+                const history = JSON.parse(localStorage.getItem('zelo_tickets_history') || '[]');
+                const hIndex = history.findIndex(h => h.id === userPending.ticketId);
+                if (hIndex > -1) {
+                    history[hIndex].recensione = {
+                        stelle: selectedReviewRating,
+                        commento: commento
+                    };
+                    localStorage.setItem('zelo_tickets_history', JSON.stringify(history));
+                }
+
+                const updatedPending = pendingReviews.filter(r => r.ticketId !== userPending.ticketId);
+                localStorage.setItem('zelo_pending_reviews', JSON.stringify(updatedPending));
+
+                await inviaRecensioneADiscord(nuovaRecensione, false);
+
+                box.remove();
+                alert(`Grazie per la tua recensione da ${selectedReviewRating} ${selectedReviewRating === 1 ? 'stella' : 'stelle'}!`);
+                renderStoricoRecensioniEDiscord();
+                caricaListaTicketAccessibili();
+            });
+        }
+    }
+
     function mostraSezioneTickets() {
         const user = auth.currentUser;
         if (!user) {
@@ -1874,12 +2799,17 @@
             return;
         }
 
+        inizializzaControlliAllegatiChat();
+
         if (ticketSection) {
             ticketSection.classList.remove('hidden');
             ticketSection.scrollIntoView({ behavior: 'smooth' });
         }
 
+        renderBoxRecensionePendente();
         caricaListaTicketAccessibili();
+        renderStoricoRecensioniEDiscord();
+        renderImpostazioniModeratori();
     }
 
     if (headerTicketsLink) {
@@ -1905,6 +2835,7 @@
             }
 
             caricaOCreaTicketUtente(user.email);
+            aggiornaStatoPianiUtente(user.email);
             mostraSezioneTickets();
         });
     }
@@ -1915,7 +2846,7 @@
 
         if (!userTicket) {
             const cieliStr = ambientiSelezionati.length > 0 ? ambientiSelezionati.join(', ') : 'Nessun cielo selezionato';
-            
+
             let listaExtraText = [];
             for (let [nome] of Object.entries(extraAttivi)) {
                 listaExtraText.push(nome);
@@ -1923,12 +2854,12 @@
             const inclusiNelPiano = extraInclusiPerPiano[nomePiano] || [];
             const extraTotali = [...inclusiNelPiano, ...listaExtraText];
             const extraStr = extraTotali.length > 0 ? extraTotali.join(', ') : 'Nessun extra';
-            
+
             const prezzoTotaleCalcolato = calcolaPrezzoTotaleCorrente();
 
             const inputTitoloMappa = document.getElementById('titolo-mappa');
-            const inputNoteDettagli = document.getElementById('note-dettagli') || document.getElementById('dettagli-mappa') || document.querySelector('textarea'); 
-            
+            const inputNoteDettagli = document.getElementById('note-dettagli') || document.getElementById('dettagli-mappa') || document.querySelector('textarea');
+
             const titoloMappaVal = inputTitoloMappa && inputTitoloMappa.value.trim() !== '' ? inputTitoloMappa.value.trim() : 'Senza titolo';
             const noteDettagliVal = inputNoteDettagli && inputNoteDettagli.value.trim() !== '' ? inputNoteDettagli.value.trim() : 'Nessun dettaglio aggiuntivo';
 
@@ -1941,7 +2872,7 @@
                 `- Note e dettagli: ${noteDettagliVal}\n` +
                 `- Prezzo stimato/totale: ${prezzoTotaleCalcolato}€`;
 
-            const oraAttuale = new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+            const oraAttuale = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
             userTicket = {
                 id: Date.now(),
@@ -1950,10 +2881,11 @@
                 assegnatoA: null,
                 assegnatoNome: null,
                 chiusuraRichiestaDa: null,
+                inAttesaEsitoAcquisto: false,
                 messaggi: [
-                    { 
-                        mittente: userEmail, 
-                        testo: riepilogoConfigurazione, 
+                    {
+                        mittente: userEmail,
+                        testo: riepilogoConfigurazione,
                         data: oraAttuale
                     },
                     {
@@ -1968,6 +2900,7 @@
             localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
         }
 
+        isViewingHistoryTicket = false;
         currentActiveTicketId = userTicket.id;
     }
 
@@ -2009,7 +2942,7 @@
         ticket.messaggi.push({
             mittente: "Sistema",
             testo: `Hai selezionato ${builderObj.nome} (${builderObj.email}). È stata inviata una notifica email per avvisarlo di scrivere nel ticket!`,
-            data: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
+            data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         });
 
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
@@ -2020,6 +2953,65 @@
         caricaListaTicketAccessibili();
     }
 
+    window.inviaLinkBuilderInChat = function(ticketId) {
+        if (isViewingHistoryTicket) return;
+
+        const user = auth.currentUser;
+        if (!user) return;
+
+        let tickets = JSON.parse(localStorage.getItem('zelo_support_tickets') || '[]');
+        let ticket = tickets.find(t => t.id === ticketId);
+        if (!ticket) return;
+
+        if (ticket.assegnatoA !== user.email) {
+            alert("Solo il lavoratore selezionato può inviare questo link.");
+            return;
+        }
+
+        const builderObj = BUILDERS_CONFIG.find(b => b.email === user.email);
+        if (!builderObj || !builderObj.link) {
+            alert("Nessun link configurato per questo lavoratore.");
+            return;
+        }
+
+        ticket.messaggi.push({
+            mittente: user.email,
+            testo: `Link di ${builderObj.nome}: ${builderObj.link}`,
+            data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        });
+
+        localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+        mostraMessaggiChat(ticket, false);
+        caricaListaTicketAccessibili();
+    }
+
+    function archiviaTicketNelloStorico(ticket, confermatoDaEmail, haAcquistato) {
+        const history = JSON.parse(localStorage.getItem('zelo_tickets_history') || '[]');
+        const oraChiusura = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const dataChiusura = new Date().toLocaleDateString('it-IT');
+        const esitoTesto = haAcquistato ? 'Acquista il prodotto' : 'Non acquista il prodotto';
+
+        const ticketArchiviato = {
+            ...ticket,
+            archiviatoIl: `${dataChiusura} ${oraChiusura}`,
+            richiestoDa: ticket.chiusuraRichiestaDa || ticket.email,
+            confermatoDa: confermatoDaEmail,
+            esitoAcquisto: haAcquistato ? 'acquistato' : 'non_acquistato',
+            recensione: null,
+            messaggi: [
+                ...ticket.messaggi,
+                {
+                    mittente: "Sistema",
+                    testo: `Ticket chiuso (${esitoTesto}) e archiviato nello storico amministratori (${dataChiusura} ${oraChiusura}).`,
+                    data: oraChiusura
+                }
+            ]
+        };
+
+        history.unshift(ticketArchiviato);
+        localStorage.setItem('zelo_tickets_history', JSON.stringify(history));
+    }
+
     function caricaListaTicketAccessibili() {
         const user = auth.currentUser;
         if (!user) return;
@@ -2027,6 +3019,7 @@
         const isModerator = MODERATOR_EMAILS.includes(user.email);
         const isWorker = WORKER_EMAILS.includes(user.email);
         let tickets = JSON.parse(localStorage.getItem('zelo_support_tickets') || '[]');
+        let historyTickets = JSON.parse(localStorage.getItem('zelo_tickets_history') || '[]');
 
         let ticketsVisibili = [];
 
@@ -2043,62 +3036,131 @@
 
             if (ticketsVisibili.length === 0) {
                 ticketListContainer.innerHTML = `<p class="text-xs text-gray-400 italic">Nessun ticket attivo disponibile per il tuo ruolo.</p>`;
-                if (ticketUserChatView) ticketUserChatView.classList.add('hidden');
-                return;
+                if (!isModerator || historyTickets.length === 0) {
+                    if (ticketUserChatView) ticketUserChatView.classList.add('hidden');
+                }
+            } else {
+                ticketsVisibili.forEach(ticket => {
+                    const ultimoMsg = ticket.messaggi[ticket.messaggi.length - 1];
+                    const anteprimaUltimoMsg = ultimoMsg
+                        ? (ultimoMsg.testo || (ultimoMsg.allegato ? `Allegato: ${ultimoMsg.allegato.name}` : ''))
+                        : '';
+
+                    const div = document.createElement('div');
+                    div.className = "bg-darkBg border border-white/10 rounded-xl p-3 space-y-2 text-xs cursor-pointer hover:border-neonCyan transition-all";
+
+                    let testoBottoneChiusura = "Chiudi";
+                    if (ticket.inAttesaEsitoAcquisto) {
+                        testoBottoneChiusura = "Seleziona esito in chat";
+                    } else if (ticket.chiusuraRichiestaDa) {
+                        if (ticket.chiusuraRichiestaDa === user.email) {
+                            testoBottoneChiusura = "In attesa di risposta";
+                        } else {
+                            testoBottoneChiusura = "Accetta Chiusura";
+                        }
+                    }
+
+                    const badgeAssegnazione = ticket.assegnatoNome
+                        ? `<span class="text-[9px] bg-neonCyan/20 text-neonCyan px-1.5 py-0.5 rounded font-mono">Builder: ${ticket.assegnatoNome}</span>`
+                        : `<span class="text-[9px] bg-yellow-500/20 text-yellow-300 px-1.5 py-0.5 rounded font-mono">Da assegnare</span>`;
+
+                    div.innerHTML = `
+                        <div class="flex justify-between text-gray-400 font-mono text-[10px]">
+                            <span class="text-neonCyan font-bold"><i class="fa-solid fa-user mr-1"></i> ${ticket.email}</span>
+                            <span>[${ticket.piano}]</span>
+                        </div>
+                        <div>${badgeAssegnazione}</div>
+                        <p class="text-white truncate font-medium">Ultimo: ${anteprimaUltimoMsg}</p>
+                        <div class="flex justify-between items-center pt-1">
+                            <span class="text-[10px] text-neonCyan underline">Apri Chat</span>
+                            <button class="chiudi-ticket-btn text-red-400 hover:text-red-300 font-bold text-[10px] cursor-pointer" data-id="${ticket.id}">
+                                <i class="fa-solid fa-check mr-1"></i> ${testoBottoneChiusura}
+                            </button>
+                        </div>
+                    `;
+
+                    div.addEventListener('click', (e) => {
+                        if (e.target.closest('.chiudi-ticket-btn')) return;
+                        apriConversazioneTicket(ticket.id, false);
+                    });
+
+                    div.querySelector('.chiudi-ticket-btn').addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        const idTicket = Number(e.target.getAttribute('data-id') || e.target.closest('button').getAttribute('data-id'));
+                        gestisciRichiestaChiusura(idTicket, user.email);
+                    });
+
+                    ticketListContainer.appendChild(div);
+                });
             }
 
-            ticketsVisibili.forEach(ticket => {
-                const ultimoMsg = ticket.messaggi[ticket.messaggi.length - 1];
-                const div = document.createElement('div');
-                div.className = "bg-darkBg border border-white/10 rounded-xl p-3 space-y-2 text-xs cursor-pointer hover:border-neonCyan transition-all";
-                
-                let testoBottoneChiusura = "Chiudi";
-                if (ticket.chiusuraRichiestaDa) {
-                    if (ticket.chiusuraRichiestaDa === user.email) {
-                        testoBottoneChiusura = "In attesa di risposta";
-                    } else {
-                        testoBottoneChiusura = "Accetta Chiusura";
-                    }
-                }
-
-                const badgeAssegnazione = ticket.assegnatoNome 
-                    ? `<span class="text-[9px] bg-neonCyan/20 text-neonCyan px-1.5 py-0.5 rounded font-mono">Builder: ${ticket.assegnatoNome}</span>` 
-                    : `<span class="text-[9px] bg-yellow-500/20 text-yellow-300 px-1.5 py-0.5 rounded font-mono">Da assegnare</span>`;
-
-                div.innerHTML = `
-                    <div class="flex justify-between text-gray-400 font-mono text-[10px]">
-                        <span class="text-neonCyan font-bold"><i class="fa-solid fa-user mr-1"></i> ${ticket.email}</span>
-                        <span>[${ticket.piano}]</span>
-                    </div>
-                    <div>${badgeAssegnazione}</div>
-                    <p class="text-white truncate font-medium">Ultimo: ${ultimoMsg ? ultimoMsg.testo : ''}</p>
-                    <div class="flex justify-between items-center pt-1">
-                        <span class="text-[10px] text-neonCyan underline">Apri Chat</span>
-                        <button class="chiudi-ticket-btn text-red-400 hover:text-red-300 font-bold text-[10px] cursor-pointer" data-id="${ticket.id}">
-                            <i class="fa-solid fa-check mr-1"></i> ${testoBottoneChiusura}
-                        </button>
+            if (isModerator) {
+                const storicoBox = document.createElement('div');
+                storicoBox.className = "pt-4 mt-4 border-t border-white/15 space-y-2";
+                storicoBox.innerHTML = `
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                            <i class="fa-solid fa-clock-rotate-left mr-1"></i> Storico Ticket (Solo Admin)
+                        </span>
+                        <span class="text-[10px] font-mono text-gray-400">${historyTickets.length}</span>
                     </div>
                 `;
 
-                div.addEventListener('click', (e) => {
-                    if (e.target.closest('.chiudi-ticket-btn')) return;
-                    apriConversazioneTicket(ticket.id);
-                });
+                if (historyTickets.length === 0) {
+                    storicoBox.innerHTML += `<p class="text-[11px] text-gray-500 italic">Nessun ticket archiviato nello storico.</p>`;
+                } else {
+                    const listaStorico = document.createElement('div');
+                    listaStorico.className = "space-y-2 max-h-60 overflow-y-auto pr-1";
 
-                div.querySelector('.chiudi-ticket-btn').addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    const idTicket = Number(e.target.getAttribute('data-id') || e.target.closest('button').getAttribute('data-id'));
-                    gestisciRichiestaChiusura(idTicket, user.email);
-                });
+                    historyTickets.forEach(hTicket => {
+                        const esitoBadge = hTicket.esitoAcquisto === 'acquistato'
+                            ? `<span class="text-[9px] bg-green-500/20 text-green-300 px-1.5 py-0.5 rounded font-mono">Acquistato</span>`
+                            : `<span class="text-[9px] bg-red-500/20 text-red-300 px-1.5 py-0.5 rounded font-mono">Non acquistato</span>`;
 
-                ticketListContainer.appendChild(div);
-            });
+                        const stelleBadge = hTicket.recensione
+                            ? `<span class="text-[9px] text-amber-400 font-mono ml-1"><i class="fa-solid fa-star"></i> ${hTicket.recensione.stelle}/5</span>`
+                            : '';
 
-            if (!currentActiveTicketId || !ticketsVisibili.some(t => t.id === currentActiveTicketId)) {
-                currentActiveTicketId = ticketsVisibili.length > 0 ? ticketsVisibili[0].id : null;
+                        const hCard = document.createElement('div');
+                        hCard.className = "bg-darkBg/80 border border-amber-400/25 rounded-xl p-2.5 space-y-1.5 text-xs cursor-pointer hover:border-amber-400 transition-all";
+                        hCard.innerHTML = `
+                            <div class="flex justify-between items-center text-[10px] font-mono text-gray-400">
+                                <span class="text-amber-300 font-bold truncate"><i class="fa-solid fa-box-archive mr-1"></i> ${hTicket.email}</span>
+                                <span>[${hTicket.piano}]</span>
+                            </div>
+                            <div class="flex items-center flex-wrap gap-1">
+                                ${esitoBadge}
+                                ${stelleBadge}
+                            </div>
+                            <div class="flex justify-between items-center text-[10px] text-gray-400">
+                                <span>Builder: <strong class="text-gray-200">${hTicket.assegnatoNome || 'Non assegnato'}</strong></span>
+                                <span class="text-[9px] font-mono text-amber-400/90">${hTicket.archiviatoIl || 'Chiuso'}</span>
+                            </div>
+                            <div class="text-right">
+                                <span class="text-[10px] text-amber-400 underline">Visualizza Storico</span>
+                            </div>
+                        `;
+
+                        hCard.addEventListener('click', () => {
+                            apriConversazioneTicket(hTicket.id, true);
+                        });
+
+                        listaStorico.appendChild(hCard);
+                    });
+
+                    storicoBox.appendChild(listaStorico);
+                }
+
+                ticketListContainer.appendChild(storicoBox);
             }
-            if (currentActiveTicketId) {
-                apriConversazioneTicket(currentActiveTicketId);
+
+            if (!isViewingHistoryTicket) {
+                if (!currentActiveTicketId || !ticketsVisibili.some(t => t.id === currentActiveTicketId)) {
+                    currentActiveTicketId = ticketsVisibili.length > 0 ? ticketsVisibili[0].id : null;
+                }
+                if (currentActiveTicketId) {
+                    apriConversazioneTicket(currentActiveTicketId, false);
+                }
             }
         }
     }
@@ -2108,35 +3170,39 @@
         let ticket = tickets.find(t => t.id === ticketId);
         if (!ticket) return;
 
+        if (ticket.inAttesaEsitoAcquisto) {
+            apriConversazioneTicket(ticketId, false);
+            return;
+        }
+
         if (!ticket.chiusuraRichiestaDa) {
             ticket.chiusuraRichiestaDa = userEmail;
             ticket.messaggi.push({
                 mittente: "Sistema",
-                testo: `L'utente ${userEmail} ha richiesto la chiusura della conversazione.\nSi attende la conferma dell'altra parte per procedere con l'eliminazione del ticket.`,
-                data: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
+                testo: `L'utente ${userEmail} ha richiesto la chiusura della conversazione.\nSi attende la conferma dell'altra parte per procedere con la chiusura del ticket.`,
+                data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             });
         } else if (ticket.chiusuraRichiestaDa === userEmail) {
             ticket.messaggi.push({
                 mittente: "Sistema",
-                testo: `Attendi che l'altro utente confermi la chiusura del ticket per eliminarlo definitivamente.`,
-                data: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
+                testo: `Attendi che l'altro utente confermi la chiusura del ticket per completare l'operazione.`,
+                data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             });
         } else {
-            tickets = tickets.filter(t => t.id !== ticketId);
-            localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
-            
-            if (currentActiveTicketId === ticketId) {
-                currentActiveTicketId = null;
-                if (ticketUserChatView) ticketUserChatView.classList.add('hidden');
-            }
-            caricaListaTicketAccessibili();
-            return;
+            ticket.inAttesaEsitoAcquisto = true;
+            ticket.chiusuraConfermataDa = userEmail;
+            ticket.messaggi.push({
+                mittente: "Sistema",
+                tipo: "scelta_esito_acquisto",
+                testo: "Chiusura confermata! Seleziona l'esito finale prima di chiudere definitivamente il ticket:",
+                data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            });
         }
 
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
         caricaListaTicketAccessibili();
         if (currentActiveTicketId === ticketId) {
-            apriConversazioneTicket(ticketId);
+            apriConversazioneTicket(ticketId, false);
         }
     }
 
@@ -2147,14 +3213,81 @@
         }
     }
 
-    function apriConversazioneTicket(ticketId) {
-        currentActiveTicketId = ticketId;
+    window.finalizzaChiusuraConEsito = function(ticketId, haAcquistato) {
+        const user = auth.currentUser;
+        if (!user) return;
+
         let tickets = JSON.parse(localStorage.getItem('zelo_support_tickets') || '[]');
         let ticket = tickets.find(t => t.id === ticketId);
+        if (!ticket) return;
+
+        archiviaTicketNelloStorico(ticket, ticket.chiusuraConfermataDa || user.email, haAcquistato);
+
+        if (haAcquistato) {
+            const pendingReviews = JSON.parse(localStorage.getItem('zelo_pending_reviews') || '[]');
+            if (!pendingReviews.some(r => r.ticketId === ticket.id)) {
+                pendingReviews.push({
+                    ticketId: ticket.id,
+                    clienteEmail: ticket.email,
+                    piano: ticket.piano,
+                    builderNome: ticket.assegnatoNome || null,
+                    builderEmail: ticket.assegnatoA || null
+                });
+                localStorage.setItem('zelo_pending_reviews', JSON.stringify(pendingReviews));
+            }
+        }
+
+        tickets = tickets.filter(t => t.id !== ticketId);
+        localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+
+        if (currentActiveTicketId === ticketId) {
+            currentActiveTicketId = null;
+            if (ticketUserChatView) ticketUserChatView.classList.add('hidden');
+        }
+
+        aggiornaStatoPianiUtente(user.email);
+        renderBoxRecensionePendente();
+        caricaListaTicketAccessibili();
+        renderStoricoRecensioniEDiscord();
+    }
+
+    function apriConversazioneTicket(ticketId, fromHistory = false) {
+        const user = auth.currentUser;
+        const isModerator = user && MODERATOR_EMAILS.includes(user.email);
+
+        if (fromHistory && !isModerator) {
+            return;
+        }
+
+        inizializzaControlliAllegatiChat();
+
+        isViewingHistoryTicket = fromHistory;
+        currentActiveTicketId = ticketId;
+
+        let ticket = null;
+        if (fromHistory) {
+            const history = JSON.parse(localStorage.getItem('zelo_tickets_history') || '[]');
+            ticket = history.find(t => t.id === ticketId);
+        } else {
+            const tickets = JSON.parse(localStorage.getItem('zelo_support_tickets') || '[]');
+            ticket = tickets.find(t => t.id === ticketId);
+        }
 
         if (ticket && ticketUserChatView) {
             ticketUserChatView.classList.remove('hidden');
-            mostraMessaggiChat(ticket);
+
+            if (chatReplyInput) chatReplyInput.disabled = fromHistory;
+            if (chatSendBtn) chatSendBtn.disabled = fromHistory;
+            if (chatAttachBtn) chatAttachBtn.disabled = fromHistory;
+            if (chatFileInput) chatFileInput.disabled = fromHistory;
+
+            if (fromHistory) {
+                pendingAttachment = null;
+                if (chatFileInput) chatFileInput.value = '';
+                aggiornaAnteprimaAllegato();
+            }
+
+            mostraMessaggiChat(ticket, fromHistory);
         }
     }
 
@@ -2163,11 +3296,92 @@
         return testo.replace(exp, '<a href="$1" target="_blank" class="text-red-500 font-bold underline hover:text-red-400 break-all">$1</a>');
     }
 
-    function mostraMessaggiChat(ticket) {
+    function renderAllegatoMessaggio(allegato, isMe) {
+        if (!allegato || !allegato.dataUrl) return '';
+
+        const isImage = allegato.type && allegato.type.startsWith('image/');
+        const safeName = (allegato.name || 'file').replace(/"/g, '&quot;');
+
+        if (isImage) {
+            return `
+                <div class="mt-2">
+                    <a href="${allegato.dataUrl}" target="_blank" download="${safeName}" class="block">
+                        <img src="${allegato.dataUrl}" alt="${safeName}" class="max-h-52 max-w-full rounded-lg border border-black/15 object-contain cursor-pointer">
+                    </a>
+                    <span class="text-[10px] opacity-75 block mt-1">${safeName} (${formattaDimensioneFile(allegato.size)})</span>
+                </div>
+            `;
+        }
+
+        const linkStyle = isMe
+            ? 'bg-darkBg/15 text-darkBg border-darkBg/25 hover:bg-darkBg/25'
+            : 'bg-darkBg/60 text-neonCyan border-white/15 hover:border-neonCyan';
+
+        return `
+            <a href="${allegato.dataUrl}" download="${safeName}" class="mt-2 p-2 rounded-lg border ${linkStyle} flex items-center gap-2 transition-colors">
+                <i class="fa-solid fa-file-arrow-down text-sm shrink-0"></i>
+                <div class="min-w-0">
+                    <p class="font-bold truncate">${safeName}</p>
+                    <p class="text-[10px] opacity-75 font-mono">${formattaDimensioneFile(allegato.size)} • Scarica file</p>
+                </div>
+            </a>
+        `;
+    }
+
+    function aggiornaPulsanteLinkLavoratore(ticket, isHistory = false) {
+        if (!ticketUserChatView) return;
+
+        const existingBtnContainer = document.getElementById('worker-link-action-container');
+        if (existingBtnContainer) {
+            existingBtnContainer.remove();
+        }
+
+        const user = auth.currentUser;
+        if (!user || isHistory || !ticket.assegnatoA) return;
+
+        if (user.email !== ticket.assegnatoA) return;
+
+        const builderObj = BUILDERS_CONFIG.find(b => b.email === user.email);
+        if (!builderObj || !builderObj.link) return;
+
+        const container = document.createElement('div');
+        container.id = 'worker-link-action-container';
+        container.className = 'mb-2 flex justify-end';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'px-3 py-1.5 bg-neonCyan text-darkBg font-bold rounded-lg text-xs hover:opacity-90 transition-all cursor-pointer inline-flex items-center gap-1.5';
+        btn.innerHTML = `<i class="fa-solid fa-link"></i> Invia Link (${builderObj.nome})`;
+        btn.addEventListener('click', () => {
+            window.inviaLinkBuilderInChat(ticket.id);
+        });
+
+        container.appendChild(btn);
+
+        if (chatMessagesContainer && chatMessagesContainer.parentNode === ticketUserChatView) {
+            ticketUserChatView.insertBefore(container, chatMessagesContainer.nextSibling);
+        } else {
+            ticketUserChatView.appendChild(container);
+        }
+    }
+
+    function mostraMessaggiChat(ticket, isHistory = false) {
         if (!chatMessagesContainer) return;
         chatMessagesContainer.innerHTML = '';
 
         const user = auth.currentUser;
+
+        if (isHistory) {
+            const esitoStorico = ticket.esitoAcquisto === 'acquistato' ? 'Acquista il prodotto' : 'Non acquistato';
+            const recensioneStorico = ticket.recensione
+                ? ` • Recensione: ${ticket.recensione.stelle}/5 ★${ticket.recensione.commento ? ` ("${ticket.recensione.commento}")` : ''}`
+                : '';
+
+            const bannerStorico = document.createElement('div');
+            bannerStorico.className = "text-center text-[11px] font-mono p-2.5 bg-amber-500/15 border border-amber-400/30 text-amber-300 rounded-xl mb-2";
+            bannerStorico.innerHTML = `<i class="fa-solid fa-lock mr-1"></i> Ticket archiviato (sola lettura) • Esito: ${esitoStorico}${recensioneStorico} • Chiuso il: ${ticket.archiviatoIl || 'N/D'}`;
+            chatMessagesContainer.appendChild(bannerStorico);
+        }
 
         ticket.messaggi.forEach(msg => {
             const isSystem = msg.mittente === "Sistema";
@@ -2176,13 +3390,13 @@
             if (isSystem) {
                 if (msg.tipo === "selezione_builder") {
                     div.className = "bg-neonCyan/10 border border-neonCyan/30 rounded-xl p-4 my-2 text-xs text-white space-y-3";
-                    
+
                     const giaAssegnato = Boolean(ticket.assegnatoA);
 
                     let caselleHtml = `<div class="grid grid-cols-2 gap-3 pt-1">`;
                     BUILDERS_CONFIG.forEach(b => {
                         const isChecked = ticket.assegnatoA === b.email ? 'checked' : '';
-                        const isDisabled = giaAssegnato ? 'disabled' : '';
+                        const isDisabled = (giaAssegnato || isHistory) ? 'disabled' : '';
                         caselleHtml += `
                             <label class="flex flex-col items-center justify-center p-3 rounded-lg border ${ticket.assegnatoA === b.email ? 'border-neonCyan bg-neonCyan/20' : 'border-white/20 bg-darkBg'} cursor-pointer hover:border-neonCyan transition-all">
                                 <span class="font-bold text-neonCyan mb-2 text-sm">${b.nome}</span>
@@ -2195,17 +3409,35 @@
                     div.innerHTML = `
                         <p class="font-medium text-gray-200">${msg.testo}</p>
                         ${caselleHtml}
-                        ${!giaAssegnato ? `
+                        ${(!giaAssegnato && !isHistory) ? `
                             <div class="text-right pt-1">
                                 <button onclick="confermaSceltaBuilder(${ticket.id})" class="px-4 py-1.5 bg-neonCyan text-darkBg font-bold rounded-lg text-xs hover:opacity-90 transition-all cursor-pointer">
                                     Invia Scelta
                                 </button>
                             </div>
-                        ` : `<p class="text-[10px] text-green-400 font-mono"><i class="fa-solid fa-check-circle mr-1"></i> Scelta confermata: ${ticket.assegnatoNome}</p>`}
+                        ` : `<p class="text-[10px] text-green-400 font-mono"><i class="fa-solid fa-check-circle mr-1"></i> Scelta confermata: ${ticket.assegnatoNome || 'Nessuna'}</p>`}
                     `;
+                } else if (msg.tipo === "scelta_esito_acquisto") {
+                    div.className = "bg-amber-500/10 border border-amber-400/30 rounded-xl p-4 my-2 text-xs text-white space-y-3 text-center";
+
+                    if (!isHistory) {
+                        div.innerHTML = `
+                            <p class="font-bold text-amber-300">${msg.testo}</p>
+                            <div class="flex flex-col sm:flex-row items-center justify-center gap-2 pt-1">
+                                <button type="button" onclick="finalizzaChiusuraConEsito(${ticket.id}, true)" class="w-full sm:w-auto px-4 py-2 bg-green-500 hover:bg-green-600 text-darkBg font-bold rounded-lg text-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5">
+                                    <i class="fa-solid fa-cart-shopping"></i> Acquista il prodotto
+                                </button>
+                                <button type="button" onclick="finalizzaChiusuraConEsito(${ticket.id}, false)" class="w-full sm:w-auto px-4 py-2 bg-red-500 hover:bg-red-600 text-white font-bold rounded-lg text-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5">
+                                    <i class="fa-solid fa-ban"></i> Non acquista il prodotto
+                                </button>
+                            </div>
+                        `;
+                    } else {
+                        div.innerHTML = `<p class="font-mono text-amber-300">${msg.testo}</p>`;
+                    }
                 } else {
                     div.className = "text-center text-[11px] text-yellow-300 font-mono p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-xl my-2 space-y-2";
-                    const deveAccettare = ticket.chiusuraRichiestaDa && ticket.chiusuraRichiestaDa !== user.email;
+                    const deveAccettare = !isHistory && !ticket.inAttesaEsitoAcquisto && ticket.chiusuraRichiestaDa && ticket.chiusuraRichiestaDa !== user.email;
 
                     div.innerHTML = `
                         <p class="whitespace-pre-line">${msg.testo}</p>
@@ -2219,17 +3451,21 @@
             } else {
                 const isMe = msg.mittente === user.email;
                 div.className = `flex flex-col ${isMe ? 'items-end' : 'items-start'}`;
-                const testoFormattato = formattaLinkTesto(msg.testo);
+                const testoFormattato = msg.testo ? formattaLinkTesto(msg.testo) : '';
+                const allegatoHtml = renderAllegatoMessaggio(msg.allegato, isMe);
 
                 div.innerHTML = `
                     <div class="max-w-[85%] rounded-xl p-3 text-xs whitespace-pre-line ${isMe ? 'bg-neonCyan text-darkBg font-medium' : 'bg-white/10 text-white'}">
                         <span class="text-[9px] font-mono opacity-70 block mb-1">${msg.mittente} • ${msg.data}</span>
-                        <p>${testoFormattato}</p>
+                        ${testoFormattato ? `<p>${testoFormattato}</p>` : ''}
+                        ${allegatoHtml}
                     </div>
                 `;
             }
             chatMessagesContainer.appendChild(div);
         });
+
+        aggiornaPulsanteLinkLavoratore(ticket, isHistory);
         chatMessagesContainer.scrollTop = chatMessagesContainer.scrollHeight;
     }
 
@@ -2243,22 +3479,35 @@
     }
 
     function inviaMessaggioChat() {
-        const testo = chatReplyInput.value.trim();
+        if (isViewingHistoryTicket) return;
+
+        const testo = chatReplyInput ? chatReplyInput.value.trim() : '';
         const user = auth.currentUser;
-        if (!testo || !currentActiveTicketId) return;
+        if ((!testo && !pendingAttachment) || !currentActiveTicketId || !user) return;
 
         let tickets = JSON.parse(localStorage.getItem('zelo_support_tickets') || '[]');
         let ticket = tickets.find(t => t.id === currentActiveTicketId);
 
         if (ticket) {
-            ticket.messaggi.push({
+            const nuovoMessaggio = {
                 mittente: user.email,
                 testo: testo,
-                data: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
-            });
+                data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            };
+
+            if (pendingAttachment) {
+                nuovoMessaggio.allegato = { ...pendingAttachment };
+            }
+
+            ticket.messaggi.push(nuovoMessaggio);
             localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
-            chatReplyInput.value = '';
-            mostraMessaggiChat(ticket);
+
+            if (chatReplyInput) chatReplyInput.value = '';
+            pendingAttachment = null;
+            if (chatFileInput) chatFileInput.value = '';
+            aggiornaAnteprimaAllegato();
+
+            mostraMessaggiChat(ticket, false);
             caricaListaTicketAccessibili();
         }
     }
@@ -2328,17 +3577,11 @@
                 headerTicketsLink.classList.remove('hidden');
             }
 
-            userPlansList.innerHTML = `
-                <div id="plan-chat-trigger" class="p-2 rounded bg-neonCyan/10 border border-neonCyan/30 text-[11px] text-neonCyan font-bold flex justify-between items-center cursor-pointer hover:bg-neonCyan/20 transition-all">
-                    <span><i class="fa-solid fa-box-open mr-1"></i> ${nomePiano}</span>
-                    <span class="underline text-[10px]">Apri Sezione Ticket</span>
-                </div>
-            `;
-
-            document.getElementById('plan-chat-trigger').addEventListener('click', () => {
-                profileDropdownMenu.classList.add('hidden');
-                mostraSezioneTickets();
-            });
+            aggiornaVisibilitaPulsanteModeratori();
+            aggiornaStatoPianiUtente(user.email);
+            renderBoxRecensionePendente();
+            renderStoricoRecensioniEDiscord();
+            renderImpostazioniModeratori();
 
             salvaAccountLocale(user.email);
         } else {
@@ -2347,10 +3590,20 @@
             profileInitial.classList.add('hidden');
 
             if (headerTicketsLink) headerTicketsLink.classList.add('hidden');
+            if (moderatorSettingsBtn) moderatorSettingsBtn.classList.add('hidden');
             if (ticketSection) ticketSection.classList.add('hidden');
 
+            const existingReviewBox = document.getElementById('pending-review-banner');
+            if (existingReviewBox) existingReviewBox.remove();
+
+            const existingHistorySection = document.getElementById('reviews-history-discord-section');
+            if (existingHistorySection) existingHistorySection.remove();
+
+            const existingModSettings = document.getElementById('moderator-settings-section');
+            if (existingModSettings) existingModSettings.remove();
+
             dropdownUserEmail.textContent = "Nessun utente attivo";
-            userPlansList.innerHTML = `<span class="text-gray-500 italic block text-[11px]">Accedi per vedere i piani</span>`;
+            aggiornaStatoPianiUtente(null);
         }
         caricaAccountSalvati();
     });
@@ -2364,6 +3617,9 @@
     }, { threshold: 0.1 });
 
     document.addEventListener('DOMContentLoaded', () => {
+        inizializzaPulsanteImpostazioniModeratori();
+        inizializzaControlliAllegatiChat();
+
         const inputTitolo = document.getElementById('titolo-mappa');
         const charCount = document.getElementById('char-count');
         if (inputTitolo && charCount) {
