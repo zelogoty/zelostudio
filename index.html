@@ -1343,7 +1343,7 @@
 
     <!-- SCRIPT FIREBASE AUTH & MODALE LOGIN/SIGNUP -->
     <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
     import { getAuth, setPersistence, browserLocalPersistence, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, deleteUser } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
 
     const firebaseConfig = {
@@ -1377,12 +1377,14 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             id: "builder_1",
             nome: "Zelo",
             email: "zelogoty.business@gmail.com",
+            discordTag: "",
             link: "https://esempio.com/link-zelo"
         },
         {
             id: "builder_2",
             nome: "Marco",
             email: "marco@dominio.com",
+            discordTag: "",
             link: "https://esempio.com/link-marco"
         }
     ];
@@ -1393,6 +1395,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
 
     // URL Webhook opzionale preconfigurato per il canale Discord delle recensioni
     const DISCORD_REVIEWS_WEBHOOK_URL = "";
+
+    // URL Webhook opzionale preconfigurato per notificare il tag del lavoratore selezionato nel ticket
+    const DISCORD_BUILDER_WEBHOOK_URL = "";
 
     const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
 
@@ -1408,7 +1413,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
     function caricaBuildersConfig() {
         const salvati = JSON.parse(localStorage.getItem('zelo_builders_config') || 'null');
         if (Array.isArray(salvati) && salvati.length > 0) {
-            return salvati;
+            return salvati.map(b => ({
+                discordTag: "",
+                ...b
+            }));
         }
         return DEFAULT_BUILDERS_CONFIG.map(b => ({ ...b }));
     }
@@ -1529,6 +1537,70 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         return Boolean(user && MODERATOR_EMAILS.includes(user.email));
     }
 
+    function isValidDiscordWebhookUrl(url) {
+        return typeof url === "string" && (
+            url.startsWith("https://discord.com/api/webhooks/") ||
+            url.startsWith("https://discordapp.com/api/webhooks/")
+        );
+    }
+
+    function formattaMenzioneDiscord(tag) {
+        const pulito = (tag || "").trim();
+        if (!pulito) return "";
+        if (/^<@!?\d+>$/.test(pulito)) return pulito;
+        if (/^\d{15,22}$/.test(pulito)) return `<@${pulito}>`;
+        if (pulito.startsWith("@")) return pulito;
+        return `@${pulito}`;
+    }
+
+    function getContatoreRecensioni() {
+        const isResetMode = localStorage.getItem('zelo_reviews_reset_mode') === 'true';
+        const salvato = Number(localStorage.getItem('zelo_reviews_counter') || '0');
+        if (isResetMode) {
+            return Math.max(0, salvato);
+        }
+        const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
+        const maxEsistente = reviews.reduce((max, r) => Math.max(max, Number(r.numeroRecensione) || 0), 0);
+        return Math.max(salvato, maxEsistente);
+    }
+
+    function assegnaProssimoNumeroRecensione() {
+        const isResetMode = localStorage.getItem('zelo_reviews_reset_mode') === 'true';
+        const baseCorrente = isResetMode
+            ? Math.max(0, Number(localStorage.getItem('zelo_reviews_counter') || '0'))
+            : getContatoreRecensioni();
+        const prossimo = baseCorrente + 1;
+        localStorage.setItem('zelo_reviews_counter', String(prossimo));
+        return prossimo;
+    }
+
+    window.resettaContatoreRecensioni = function(svuotaAncheStorico = false) {
+        if (!isCurrentUserModerator()) {
+            alert("Operazione riservata ai moderatori.");
+            return;
+        }
+
+        localStorage.setItem('zelo_reviews_counter', '0');
+        localStorage.setItem('zelo_reviews_reset_mode', 'true');
+
+        if (svuotaAncheStorico) {
+            localStorage.setItem('zelo_product_reviews', JSON.stringify([]));
+        } else {
+            const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
+            const ripulite = reviews.map(r => {
+                const { numeroRecensione, ...resto } = r;
+                return resto;
+            });
+            localStorage.setItem('zelo_product_reviews', JSON.stringify(ripulite));
+        }
+
+        renderStoricoRecensioniEDiscord();
+        renderImpostazioniModeratori();
+        alert(svuotaAncheStorico
+            ? "Conto dimenticato e storico svuotato: la prossima recensione partirà da 1, poi 2, 3..."
+            : "Conto precedente dimenticato: la prossima recensione sarà 1, poi 2, 3...");
+    }
+
     function trovaContenitorePrincipale() {
         return (
             document.querySelector('main') ||
@@ -1605,6 +1677,11 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         return salvato || DISCORD_REVIEWS_WEBHOOK_URL.trim();
     }
 
+    function getDiscordBuilderWebhookUrl() {
+        const salvato = (localStorage.getItem('zelo_discord_builder_webhook') || '').trim();
+        return salvato || DISCORD_BUILDER_WEBHOOK_URL.trim();
+    }
+
     function caricaWebhooksSalvati() {
         const lista = JSON.parse(localStorage.getItem('zelo_discord_webhooks') || '[]');
         const attuale = getDiscordWebhookUrl();
@@ -1620,6 +1697,23 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
 
     function salvaWebhooksLista(lista) {
         localStorage.setItem('zelo_discord_webhooks', JSON.stringify(lista));
+    }
+
+    function caricaBuilderWebhooksSalvati() {
+        const lista = JSON.parse(localStorage.getItem('zelo_discord_builder_webhooks') || '[]');
+        const attuale = getDiscordBuilderWebhookUrl();
+        if (attuale && !lista.some(item => item.url === attuale)) {
+            lista.unshift({
+                id: 'builder_webhook_attivo',
+                nome: 'Webhook Lavoratori Attivo',
+                url: attuale
+            });
+        }
+        return lista;
+    }
+
+    function salvaBuilderWebhooksLista(lista) {
+        localStorage.setItem('zelo_discord_builder_webhooks', JSON.stringify(lista));
     }
 
     function aggiornaStatoPianiUtente(userEmail) {
@@ -2046,6 +2140,70 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         });
     }
 
+    // INVIO TAG LAVORATORE SU DISCORD TRAMITE WEBHOOK DEDICATO
+    async function inviaNotificaDiscordBuilder(builderObj, clienteEmail, pianoScelto, showAlert = false, webhookOverride = "") {
+        const webhookUrl = (webhookOverride || "").trim() || getDiscordBuilderWebhookUrl();
+        if (!webhookUrl) {
+            if (showAlert) {
+                alert("Inserisci prima l'URL del Webhook Discord per le assegnazioni lavoratori.");
+            }
+            return false;
+        }
+
+        if (!isValidDiscordWebhookUrl(webhookUrl)) {
+            if (showAlert) {
+                alert("Inserisci un URL Webhook Discord valido.");
+            }
+            return false;
+        }
+
+        const menzione = formattaMenzioneDiscord(builderObj.discordTag);
+        const tagGrezzo = (builderObj.discordTag || "").trim() || "Nessun tag impostato";
+        const isSnowflakeMention = /^<@!?\d+>$/.test(menzione);
+
+        const payload = {
+            username: "Zelo Studio Ticket",
+            content: menzione ? `Nuovo ticket assegnato a ${menzione}` : `Nuovo ticket assegnato a **${builderObj.nome}**`,
+            allowed_mentions: isSnowflakeMention ? { parse: ["users"] } : { parse: [] },
+            embeds: [
+                {
+                    title: "Lavoratore Selezionato nel Ticket",
+                    color: 0x5865F2,
+                    fields: [
+                        { name: "Lavoratore", value: builderObj.nome || "Builder", inline: true },
+                        { name: "Piano", value: pianoScelto || "N/D", inline: true },
+                        { name: "Tag Discord", value: tagGrezzo, inline: true },
+                        { name: "Email Lavoratore", value: builderObj.email || "N/D", inline: false },
+                        { name: "Cliente", value: clienteEmail || "Utente", inline: false }
+                    ]
+                }
+            ]
+        };
+
+        try {
+            const response = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+
+            if (showAlert) {
+                alert(`Notifica Discord inviata per ${builderObj.nome} (${tagGrezzo})!`);
+            }
+            return true;
+        } catch (err) {
+            console.error("Errore invio notifica lavoratore su Discord:", err);
+            if (showAlert) {
+                alert("Impossibile inviare il messaggio su Discord: verifica il Webhook o eventuali blocchi del browser.");
+            }
+            return false;
+        }
+    }
+
     function generaRecensioneCasuale() {
         const stelle = Math.floor(Math.random() * 5) + 1;
         const piani = ['Mappa Light', 'Mappa Basic', 'Mappa Perfect', 'Mappa Ultimate'];
@@ -2062,9 +2220,11 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             'Buona qualità generale e supporto rapido nel ticket.'
         ];
         const commento = commenti[Math.floor(Math.random() * commenti.length)];
+        const numeroRecensione = assegnaProssimoNumeroRecensione();
 
         return {
-            id: Date.now(),
+            id: Date.now() + Math.floor(Math.random() * 1000),
+            numeroRecensione: numeroRecensione,
             clienteEmail: clienteEmail,
             piano: piano,
             builderNome: builder,
@@ -2074,7 +2234,6 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         };
     }
 
-    // SEZIONE IMPOSTAZIONI DISPONIBILE SOLO PER I MODERATORI
     function renderImpostazioniModeratori() {
         const existingSection = document.getElementById('moderator-settings-section');
         if (existingSection) {
@@ -2089,6 +2248,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         const sidebarOffset = calcolaOffsetSidebarDesktop();
         const webhooksLista = caricaWebhooksSalvati();
         const webhookAttivo = getDiscordWebhookUrl();
+        const builderWebhooksLista = caricaBuilderWebhooksSalvati();
+        const builderWebhookAttivo = getDiscordBuilderWebhookUrl();
+        const numeroAttualeRecensioni = getContatoreRecensioni();
 
         const section = document.createElement('section');
         section.id = 'moderator-settings-section';
@@ -2106,11 +2268,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                     </span>
                     <h3 class="text-lg font-bold text-white mt-0.5">Impostazioni Lavoratori, Webhook e Link</h3>
                 </div>
-                <span class="text-[11px] font-mono text-gray-400">Visibile solo ai moderatori</span>
+                <span class="text-[11px] font-mono text-gray-400">Contatore recensioni: ${numeroAttualeRecensioni} (prossima: ${numeroAttualeRecensioni + 1})</span>
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 min-w-0">
-                <!-- EMAIL LAVORATORI -->
                 <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
                     <h4 class="text-sm font-bold text-neonCyan flex items-center gap-2">
                         <i class="fa-solid fa-hammer"></i> Email dei Lavoratori
@@ -2141,13 +2302,12 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                     </div>
                 </div>
 
-                <!-- SELEZIONE, GESTIONE E TEST WEBHOOK -->
                 <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
                     <h4 class="text-sm font-bold text-[#9aa4ff] flex items-center gap-2">
                         <i class="fa-brands fa-discord"></i> Webhook Storico Recensioni
                     </h4>
                     <p class="text-[11px] text-gray-400">
-                        Seleziona o salva il Webhook del canale Discord e testalo con una recensione casuale.
+                        Seleziona o salva il Webhook del canale Discord, testalo con una recensione casuale o resetta il contatore.
                     </p>
 
                     <div class="space-y-2">
@@ -2174,17 +2334,56 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                         <button type="button" id="mod-test-webhook-btn" class="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-darkBg font-bold rounded-xl text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5">
                             <i class="fa-solid fa-flask"></i> Testa Webhook (Recensione Casual)
                         </button>
+                        <button type="button" onclick="resettaContatoreRecensioni(false)" class="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-amber-300 border border-amber-400/30 font-bold rounded-xl text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5">
+                            <i class="fa-solid fa-rotate-left"></i> Reset Numero Recensioni
+                        </button>
                     </div>
                 </div>
             </div>
 
-            <!-- MODIFICA LINK LAVORATORI -->
+            <!-- WEBHOOK NOTIFICA TAG LAVORATORE SELEZIONATO -->
             <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
-                <h4 class="text-sm font-bold text-amber-300 flex items-center gap-2">
-                    <i class="fa-solid fa-link"></i> Link dei Lavoratori (Inviabili in Chat)
+                <h4 class="text-sm font-bold text-neonCyan flex items-center gap-2">
+                    <i class="fa-brands fa-discord"></i> Webhook Tag Lavoratore Selezionato (Assieme all'Email)
                 </h4>
                 <p class="text-[11px] text-gray-400">
-                    Modifica il link, il nome o l'email associata a ciascun lavoratore per il pulsante in chat.
+                    Quando un cliente sceglie un lavoratore nel ticket, invia un messaggio su questo Webhook Discord con il tag del lavoratore.
+                </p>
+
+                <div class="space-y-2">
+                    <label class="block text-[11px] font-mono text-gray-300">Webhook assegnazioni attivo selezionato</label>
+                    <select id="mod-builder-webhook-select" class="w-full min-w-0 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                        <option value="">-- Nessun Webhook assegnazioni selezionato --</option>
+                        ${builderWebhooksLista.map(wh => `
+                            <option value="${wh.url.replace(/"/g, '&quot;')}" ${wh.url === builderWebhookAttivo ? 'selected' : ''}>
+                                ${(wh.nome || 'Webhook Lavoratori').replace(/</g, '&lt;')} (${wh.url.slice(0, 42)}...)
+                            </option>
+                        `).join('')}
+                    </select>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                    <input id="mod-new-builder-webhook-name" type="text" placeholder="Nome canale (es. #ticket-lavoratori)" class="min-w-0 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                    <input id="mod-new-builder-webhook-url" type="url" placeholder="https://discord.com/api/webhooks/..." class="min-w-0 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-neonCyan">
+                </div>
+
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" id="mod-save-builder-webhook-btn" class="px-3.5 py-2 bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold rounded-xl text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5">
+                        <i class="fa-solid fa-check"></i> Salva e Seleziona Webhook Tag
+                    </button>
+                    <button type="button" id="mod-test-builder-webhook-btn" class="px-3.5 py-2 bg-neonCyan hover:opacity-90 text-darkBg font-bold rounded-xl text-xs transition-all cursor-pointer inline-flex items-center gap-1.5">
+                        <i class="fa-solid fa-paper-plane"></i> Testa Notifica Tag Discord
+                    </button>
+                </div>
+            </div>
+
+            <!-- MODIFICA LINK E TAG DISCORD LAVORATORI -->
+            <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
+                <h4 class="text-sm font-bold text-amber-300 flex items-center gap-2">
+                    <i class="fa-solid fa-link"></i> Link dei Lavoratori (Inviabili in Chat) e Tag Discord
+                </h4>
+                <p class="text-[11px] text-gray-400">
+                    Modifica il nome, l'email, il tag Discord (ID numerico per ping diretto o @tag) e il link di ciascun lavoratore.
                 </p>
 
                 <div id="mod-builders-links-list" class="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
@@ -2201,6 +2400,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                             <div>
                                 <label class="block text-[10px] font-mono text-gray-400 mb-1">Email Lavoratore</label>
                                 <input type="email" class="mod-builder-email w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.email || '').replace(/"/g, '&quot;')}">
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-mono text-gray-400 mb-1">Tag Discord Lavoratore (ID o @tag)</label>
+                                <input type="text" placeholder="Es. 123456789012345678 oppure @nomeutente" class="mod-builder-discord-tag w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.discordTag || '').replace(/"/g, '&quot;')}">
                             </div>
                             <div>
                                 <label class="block text-[10px] font-mono text-gray-400 mb-1">Link Lavoratore</label>
@@ -2224,7 +2427,6 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             targetContainer.appendChild(section);
         }
 
-        // Aggiungi email lavoratore
         const addWorkerBtn = document.getElementById('mod-add-worker-btn');
         const newWorkerInput = document.getElementById('mod-new-worker-email');
         if (addWorkerBtn && newWorkerInput) {
@@ -2245,7 +2447,6 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             });
         }
 
-        // Rimuovi email lavoratore
         section.querySelectorAll('.mod-remove-worker-btn').forEach(btn => {
             btn.addEventListener('click', () => {
                 if (!isCurrentUserModerator()) return;
@@ -2257,7 +2458,6 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             });
         });
 
-        // Seleziona / salva / testa Webhook
         const webhookSelect = document.getElementById('mod-webhook-select');
         const newWebhookName = document.getElementById('mod-new-webhook-name');
         const newWebhookUrl = document.getElementById('mod-new-webhook-url');
@@ -2282,7 +2482,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                 const urlSelezionato = webhookSelect ? webhookSelect.value.trim() : '';
 
                 const urlFinale = urlInserito || urlSelezionato;
-                if (urlFinale && !urlFinale.startsWith("https://discord.com/api/webhooks/") && !urlFinale.startsWith("https://discordapp.com/api/webhooks/")) {
+                if (urlFinale && !isValidDiscordWebhookUrl(urlFinale)) {
                     alert("Inserisci un URL Webhook Discord valido.");
                     return;
                 }
@@ -2310,7 +2510,8 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             });
         }
 
-        if (testWebhookBtn) {
+        if (testWebhookBtn && !testWebhookBtn.dataset.bound) {
+            testWebhookBtn.dataset.bound = 'true';
             testWebhookBtn.addEventListener('click', async () => {
                 if (!isCurrentUserModerator()) return;
                 const urlInserito = newWebhookUrl ? newWebhookUrl.value.trim() : '';
@@ -2327,11 +2528,99 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                 }
 
                 const recensioneCasuale = generaRecensioneCasuale();
+                const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
+                reviews.unshift(recensioneCasuale);
+                localStorage.setItem('zelo_product_reviews', JSON.stringify(reviews));
+
+                renderStoricoRecensioniEDiscord();
+                renderImpostazioniModeratori();
                 await inviaRecensioneADiscord(recensioneCasuale, true);
             });
         }
 
-        // Salva link lavoratori
+        // Gestione Webhook Assegnazione Lavoratore (Tag Discord)
+        const builderWebhookSelect = document.getElementById('mod-builder-webhook-select');
+        const newBuilderWebhookName = document.getElementById('mod-new-builder-webhook-name');
+        const newBuilderWebhookUrl = document.getElementById('mod-new-builder-webhook-url');
+        const saveBuilderWebhookBtn = document.getElementById('mod-save-builder-webhook-btn');
+        const testBuilderWebhookBtn = document.getElementById('mod-test-builder-webhook-btn');
+
+        if (builderWebhookSelect) {
+            builderWebhookSelect.addEventListener('change', () => {
+                if (!isCurrentUserModerator()) return;
+                const scelto = builderWebhookSelect.value.trim();
+                localStorage.setItem('zelo_discord_builder_webhook', scelto);
+                renderImpostazioniModeratori();
+            });
+        }
+
+        if (saveBuilderWebhookBtn) {
+            saveBuilderWebhookBtn.addEventListener('click', () => {
+                if (!isCurrentUserModerator()) return;
+                const urlInserito = newBuilderWebhookUrl ? newBuilderWebhookUrl.value.trim() : '';
+                const nomeInserito = newBuilderWebhookName ? newBuilderWebhookName.value.trim() : '';
+                const urlSelezionato = builderWebhookSelect ? builderWebhookSelect.value.trim() : '';
+
+                const urlFinale = urlInserito || urlSelezionato;
+                if (urlFinale && !isValidDiscordWebhookUrl(urlFinale)) {
+                    alert("Inserisci un URL Webhook Discord valido.");
+                    return;
+                }
+
+                if (urlInserito) {
+                    const listaAttuale = caricaBuilderWebhooksSalvati();
+                    const esistenteIndex = listaAttuale.findIndex(w => w.url === urlInserito);
+                    const voce = {
+                        id: esistenteIndex > -1 ? listaAttuale[esistenteIndex].id : `bwh_${Date.now()}`,
+                        nome: nomeInserito || (esistenteIndex > -1 ? listaAttuale[esistenteIndex].nome : 'Canale Lavoratori'),
+                        url: urlInserito
+                    };
+                    if (esistenteIndex > -1) {
+                        listaAttuale[esistenteIndex] = voce;
+                    } else {
+                        listaAttuale.unshift(voce);
+                    }
+                    salvaBuilderWebhooksLista(listaAttuale);
+                }
+
+                localStorage.setItem('zelo_discord_builder_webhook', urlFinale);
+                alert(urlFinale ? "Webhook per i tag lavoratori salvato e selezionato!" : "Webhook per i tag lavoratori rimosso.");
+                renderImpostazioniModeratori();
+            });
+        }
+
+        if (testBuilderWebhookBtn) {
+            testBuilderWebhookBtn.addEventListener('click', async () => {
+                if (!isCurrentUserModerator()) return;
+                const urlInserito = newBuilderWebhookUrl ? newBuilderWebhookUrl.value.trim() : '';
+                const urlSelezionato = builderWebhookSelect ? builderWebhookSelect.value.trim() : '';
+                const urlDaTestare = urlInserito || urlSelezionato || getDiscordBuilderWebhookUrl();
+
+                if (!urlDaTestare) {
+                    alert("Seleziona o incolla prima un URL Webhook Discord per i lavoratori.");
+                    return;
+                }
+
+                if (urlInserito) {
+                    localStorage.setItem('zelo_discord_builder_webhook', urlInserito);
+                }
+
+                const primoBuilder = BUILDERS_CONFIG[0] || {
+                    nome: "Zelo",
+                    email: "tuamailmoderatore@dominio.com",
+                    discordTag: ""
+                };
+
+                await inviaNotificaDiscordBuilder(
+                    primoBuilder,
+                    "cliente.test@dominio.com",
+                    nomePiano,
+                    true,
+                    urlDaTestare
+                );
+            });
+        }
+
         const saveBuildersBtn = document.getElementById('mod-save-builders-btn');
         if (saveBuildersBtn) {
             saveBuildersBtn.addEventListener('click', () => {
@@ -2343,6 +2632,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                     const id = card.getAttribute('data-builder-id');
                     const nomeVal = card.querySelector('.mod-builder-nome').value.trim();
                     const emailVal = card.querySelector('.mod-builder-email').value.trim();
+                    const tagVal = card.querySelector('.mod-builder-discord-tag').value.trim();
                     const linkVal = card.querySelector('.mod-builder-link').value.trim();
 
                     if (emailVal && !WORKER_EMAILS.includes(emailVal) && !MODERATOR_EMAILS.includes(emailVal)) {
@@ -2353,6 +2643,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                         id: id,
                         nome: nomeVal || 'Builder',
                         email: emailVal,
+                        discordTag: tagVal,
                         link: linkVal
                     });
                 });
@@ -2361,7 +2652,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                 salvaBuildersConfig(BUILDERS_CONFIG);
                 salvaWorkerEmails(WORKER_EMAILS);
 
-                alert("Link e configurazione dei lavoratori salvati!");
+                alert("Link, tag Discord e configurazione dei lavoratori salvati!");
                 renderImpostazioniModeratori();
                 caricaListaTicketAccessibili();
                 if (currentActiveTicketId) {
@@ -2490,7 +2781,6 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         }
     }
 
-    // INVIO RECENSIONE SU CANALE DISCORD TRAMITE WEBHOOK
     async function inviaRecensioneADiscord(recensione, showAlert = false) {
         const webhookUrl = getDiscordWebhookUrl();
         if (!webhookUrl) {
@@ -2500,7 +2790,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             return false;
         }
 
-        if (!webhookUrl.startsWith("https://discord.com/api/webhooks/") && !webhookUrl.startsWith("https://discordapp.com/api/webhooks/")) {
+        if (!isValidDiscordWebhookUrl(webhookUrl)) {
             if (showAlert) {
                 alert("Inserisci un URL Webhook Discord valido.");
             }
@@ -2508,6 +2798,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         }
 
         const stelleVisive = "★".repeat(recensione.stelle) + "☆".repeat(5 - recensione.stelle);
+        const numRec = recensione.numeroRecensione || 1;
 
         const payload = {
             username: "Zelo Studio Recensioni",
@@ -2520,7 +2811,8 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                         { name: "Builder", value: recensione.builderNome || "Non assegnato", inline: true },
                         { name: "Data", value: recensione.data || new Date().toLocaleDateString('it-IT'), inline: true },
                         { name: "Cliente", value: recensione.clienteEmail || "Utente", inline: false },
-                        { name: "Commento", value: recensione.commento ? recensione.commento : "*Nessun commento aggiuntivo*", inline: false }
+                        { name: "Commento", value: recensione.commento ? recensione.commento : "*Nessun commento aggiuntivo*", inline: false },
+                        { name: "Numero Recensione", value: `Recensione numero ${numRec}`, inline: false }
                     ]
                 }
             ]
@@ -2538,7 +2830,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             }
 
             if (showAlert) {
-                alert("Recensione inviata con successo sul canale Discord!");
+                alert(`Recensione numero ${numRec} inviata con successo sul canale Discord!`);
             }
             return true;
         } catch (err) {
@@ -2557,7 +2849,6 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         await inviaRecensioneADiscord(recensione, true);
     }
 
-    // STORICO DI TUTTE LE RECENSIONI + COLLEGAMENTO CANALE DISCORD
     function renderStoricoRecensioniEDiscord() {
         if (!ticketSection) return;
 
@@ -2572,6 +2863,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
         const webhookAttuale = getDiscordWebhookUrl();
         const isMod = isCurrentUserModerator();
+        const contatoreAttuale = getContatoreRecensioni();
 
         const mediaStelle = reviews.length > 0
             ? (reviews.reduce((acc, item) => acc + (Number(item.stelle) || 0), 0) / reviews.length).toFixed(1)
@@ -2583,19 +2875,32 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
 
         section.innerHTML = `
             <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-darkBg border border-white/10 rounded-2xl p-4">
-                <div>
-                    <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                <div class="space-y-1">
+                    <h4 class="text-sm font-bold text-white flex items-center flex-wrap gap-2">
                         <i class="fa-solid fa-star text-amber-400"></i> Storico Recensioni
                         <span class="text-xs font-mono text-amber-300 bg-amber-500/15 border border-amber-400/30 px-2 py-0.5 rounded-full">
                             ${mediaStelle} / 5 (${reviews.length})
                         </span>
+                        <span class="text-xs font-mono text-neonCyan bg-neonCyan/10 border border-neonCyan/30 px-2 py-0.5 rounded-full">
+                            Contatore: ${contatoreAttuale}
+                        </span>
                     </h4>
-                    <p class="text-[11px] text-gray-400 mt-0.5">
+                    <p class="text-[11px] text-gray-400">
                         Tutte le recensioni inviate dagli acquirenti • Stato Discord:
                         <span class="font-mono ${webhookAttuale ? 'text-green-400' : 'text-gray-500'}">
                             ${webhookAttuale ? 'Canale collegato' : 'Non collegato'}
                         </span>
                     </p>
+                    ${isMod ? `
+                        <div class="flex flex-wrap gap-2 pt-1">
+                            <button type="button" id="reset-reviews-counter-btn" onclick="resettaContatoreRecensioni(false)" class="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/30 rounded-lg text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1">
+                                <i class="fa-solid fa-rotate-left"></i> Reset Numero Recensioni
+                            </button>
+                            <button type="button" onclick="resettaContatoreRecensioni(true)" class="px-2.5 py-1 bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-400/30 rounded-lg text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1">
+                                <i class="fa-solid fa-trash"></i> Reset Tutto (Numero + Lista)
+                            </button>
+                        </div>
+                    ` : ''}
                 </div>
 
                 ${isMod ? `
@@ -2611,10 +2916,11 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
             <div id="reviews-history-list" class="grid grid-cols-1 md:grid-cols-2 gap-3">
                 ${reviews.length === 0
                     ? `<div class="col-span-full text-xs text-gray-400 italic bg-darkBg/60 border border-white/10 rounded-xl p-4">Nessuna recensione presente nello storico al momento.</div>`
-                    : reviews.map(rev => {
+                    : reviews.map((rev) => {
                         const stelleHtml = [1, 2, 3, 4, 5].map(n =>
                             `<i class="fa-solid fa-star text-xs ${n <= rev.stelle ? 'text-amber-400' : 'text-gray-600'}"></i>`
                         ).join('');
+                        const numRec = rev.numeroRecensione || '-';
 
                         return `
                             <div class="bg-darkBg border border-white/10 rounded-xl p-3.5 space-y-2 text-xs">
@@ -2632,13 +2938,16 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                                 <p class="text-gray-200 whitespace-pre-line bg-white/5 rounded-lg p-2.5">
                                     ${rev.commento ? rev.commento.replace(/</g, '&lt;').replace(/>/g, '&gt;') : '<span class="italic text-gray-500">Nessun commento lasciato.</span>'}
                                 </p>
-                                ${isMod ? `
-                                    <div class="flex justify-end pt-0.5">
+                                <div class="flex items-center justify-between gap-2 pt-0.5">
+                                    <span class="text-[11px] font-mono text-amber-300 font-bold">
+                                        ${numRec !== '-' ? `Recensione numero ${numRec}` : 'Conto resettato'}
+                                    </span>
+                                    ${isMod ? `
                                         <button type="button" onclick="inviaRecensioneStoricoADiscord(${rev.id})" class="px-2.5 py-1 bg-[#5865F2]/20 hover:bg-[#5865F2]/35 text-[#9aa4ff] border border-[#5865F2]/40 rounded-lg text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1">
                                             <i class="fa-brands fa-discord"></i> Invia su Discord
                                         </button>
-                                    </div>
-                                ` : ''}
+                                    ` : ''}
+                                </div>
                             </div>
                         `;
                     }).join('')
@@ -2654,7 +2963,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         if (saveBtn && webhookInput && isMod) {
             saveBtn.addEventListener('click', () => {
                 const val = webhookInput.value.trim();
-                if (val && !val.startsWith("https://discord.com/api/webhooks/") && !val.startsWith("https://discordapp.com/api/webhooks/")) {
+                if (val && !isValidDiscordWebhookUrl(val)) {
                     alert("Inserisci un URL Webhook Discord valido (es. https://discord.com/api/webhooks/...).");
                     return;
                 }
@@ -2666,7 +2975,6 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         }
     }
 
-    // GESTIONE RECENSIONI DOPO L'ACQUISTO DEL PRODOTTO
     function renderBoxRecensionePendente() {
         if (!ticketSection) return;
 
@@ -2752,10 +3060,12 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
 
                 const commentInput = box.querySelector('#review-comment-input');
                 const commento = commentInput ? commentInput.value.trim() : '';
+                const numeroRecensione = assegnaProssimoNumeroRecensione();
 
                 const reviews = JSON.parse(localStorage.getItem('zelo_product_reviews') || '[]');
                 const nuovaRecensione = {
                     id: Date.now(),
+                    numeroRecensione: numeroRecensione,
                     ticketId: userPending.ticketId,
                     clienteEmail: user.email,
                     piano: userPending.piano,
@@ -2772,6 +3082,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                 const hIndex = history.findIndex(h => h.id === userPending.ticketId);
                 if (hIndex > -1) {
                     history[hIndex].recensione = {
+                        numeroRecensione: numeroRecensione,
                         stelle: selectedReviewRating,
                         commento: commento
                     };
@@ -2784,8 +3095,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                 await inviaRecensioneADiscord(nuovaRecensione, false);
 
                 box.remove();
-                alert(`Grazie per la tua recensione da ${selectedReviewRating} ${selectedReviewRating === 1 ? 'stella' : 'stelle'}!`);
+                alert(`Grazie per la tua recensione (Recensione numero ${numeroRecensione}) da ${selectedReviewRating} ${selectedReviewRating === 1 ? 'stella' : 'stelle'}!`);
                 renderStoricoRecensioniEDiscord();
+                renderImpostazioniModeratori();
                 caricaListaTicketAccessibili();
             });
         }
@@ -2880,6 +3192,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                 piano: nomePiano,
                 assegnatoA: null,
                 assegnatoNome: null,
+                assegnatoDiscordTag: null,
                 chiusuraRichiestaDa: null,
                 inAttesaEsitoAcquisto: false,
                 messaggi: [
@@ -2904,7 +3217,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         currentActiveTicketId = userTicket.id;
     }
 
-    function inviaNotificaEmailBuilder(builderEmail, builderNome, clienteEmail, pianoScelto) {
+    function inviaNotificaEmailBuilder(builderEmail, builderNome, clienteEmail, pianoScelto, builderDiscordTag = "") {
         if (typeof emailjs !== 'undefined') {
             emailjs.init(EMAILJS_PUBLIC_KEY);
             emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, {
@@ -2912,6 +3225,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                 to_name: builderNome,
                 client_email: clienteEmail,
                 map_plan: pianoScelto,
+                discord_tag: builderDiscordTag || "",
                 message: `Ciao ${builderNome}, l'utente ${clienteEmail} ti ha selezionato nel ticket per realizzare la sua mappa (${pianoScelto}). Accedi al sito per scrivere nel ticket!`
             }).then(() => {
                 console.log("Email di notifica inviata con successo a " + builderEmail);
@@ -2938,16 +3252,18 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
 
         ticket.assegnatoA = builderObj.email;
         ticket.assegnatoNome = builderObj.nome;
+        ticket.assegnatoDiscordTag = builderObj.discordTag || "";
 
         ticket.messaggi.push({
             mittente: "Sistema",
-            testo: `Hai selezionato ${builderObj.nome} (${builderObj.email}). È stata inviata una notifica email per avvisarlo di scrivere nel ticket!`,
+            testo: `Hai selezionato ${builderObj.nome} (${builderObj.email}). È stata inviata una notifica email e su Discord per avvisarlo di scrivere nel ticket!`,
             data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         });
 
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
 
-        inviaNotificaEmailBuilder(builderObj.email, builderObj.nome, ticket.email, ticket.piano);
+        inviaNotificaEmailBuilder(builderObj.email, builderObj.nome, ticket.email, ticket.piano, builderObj.discordTag || "");
+        inviaNotificaDiscordBuilder(builderObj, ticket.email, ticket.piano, false);
 
         mostraMessaggiChat(ticket);
         caricaListaTicketAccessibili();
