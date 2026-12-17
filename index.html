@@ -1343,8 +1343,9 @@
 
     <!-- SCRIPT FIREBASE AUTH & MODALE LOGIN/SIGNUP -->
     <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
     import { getAuth, setPersistence, browserLocalPersistence, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, deleteUser } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
+    import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
     const firebaseConfig = {
         apiKey: "AIzaSyDFJ4mWLj7MVvq0_vxP_9Vy6KhGZFR2bUQ",
@@ -1358,6 +1359,15 @@
 
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const ticketsCollectionRef = collection(db, "zelo_tickets");
+    const historyCollectionRef = collection(db, "zelo_tickets_history");
+    const buildersSettingsDocRef = doc(db, "zelo_config", "builders_settings");
+
+    let unsubscribeTickets = null;
+    let unsubscribeHistory = null;
+    let unsubscribeBuildersSettings = null;
 
     setPersistence(auth, browserLocalPersistence).catch((error) => {
         console.error("Errore persistenza auth:", error.message);
@@ -1369,7 +1379,8 @@
     ];
 
     const DEFAULT_WORKER_EMAILS = [
-        "marco@dominio.com"
+        "zelogoty.business@gmail.com",
+        "gabryx.uefn@gmail.com"
     ];
 
     const DEFAULT_BUILDERS_CONFIG = [
@@ -1382,10 +1393,10 @@
         },
         {
             id: "builder_2",
-            nome: "Marco",
-            email: "marco@dominio.com",
+            nome: "gabryx",
+            email: "gabryx.uefn@gmail.com",
             discordTag: "",
-            link: "https://esempio.com/link-marco"
+            link: "https://esempio.com/link-gabryx"
         }
     ];
 
@@ -1401,6 +1412,26 @@
 
     const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
 
+    function generaNomeDaEmail(email) {
+        const parteLocale = (email || "").split("@")[0] || "Lavoratore";
+        const pulito = parteLocale.replace(/[._-]+/g, " ").trim();
+        if (!pulito) return "Lavoratore";
+        return pulito.charAt(0).toUpperCase() + pulito.slice(1);
+    }
+
+    function generaProssimoBuilderId(lista) {
+        let maxNum = 0;
+        lista.forEach((b, idx) => {
+            const match = /^builder_(\d+)$/.exec(b.id || "");
+            if (match) {
+                maxNum = Math.max(maxNum, Number(match[1]));
+            } else {
+                maxNum = Math.max(maxNum, idx + 1);
+            }
+        });
+        return `builder_${maxNum + 1}`;
+    }
+
     function caricaWorkerEmails() {
         const salvati = JSON.parse(localStorage.getItem('zelo_worker_emails') || 'null');
         return Array.isArray(salvati) ? salvati : [...DEFAULT_WORKER_EMAILS];
@@ -1413,9 +1444,12 @@
     function caricaBuildersConfig() {
         const salvati = JSON.parse(localStorage.getItem('zelo_builders_config') || 'null');
         if (Array.isArray(salvati) && salvati.length > 0) {
-            return salvati.map(b => ({
-                discordTag: "",
-                ...b
+            return salvati.map((b, idx) => ({
+                id: b.id || `builder_${idx + 1}`,
+                nome: b.nome || generaNomeDaEmail(b.email),
+                email: b.email || "",
+                discordTag: b.discordTag || "",
+                link: b.link || ""
             }));
         }
         return DEFAULT_BUILDERS_CONFIG.map(b => ({ ...b }));
@@ -1427,6 +1461,171 @@
 
     let WORKER_EMAILS = caricaWorkerEmails();
     let BUILDERS_CONFIG = caricaBuildersConfig();
+
+    async function salvaConfigurazioneLavoratoriSuFirestore(buildersLista, workersLista) {
+        if (!auth.currentUser) return;
+        try {
+            await setDoc(buildersSettingsDocRef, {
+                builders: buildersLista,
+                workerEmails: workersLista,
+                updatedAt: Date.now()
+            }, { merge: true });
+        } catch (err) {
+            console.error("Errore salvataggio configurazione lavoratori su Firestore:", err);
+        }
+    }
+
+    function sincronizzaRiquadriConEmailLavoratori(listaEmail) {
+        let aggiornata = BUILDERS_CONFIG.map(b => ({ ...b }));
+        const emailNormalizzate = (listaEmail || [])
+            .map(e => (e || "").trim().toLowerCase())
+            .filter(Boolean);
+
+        emailNormalizzate.forEach(email => {
+            const giaPresente = aggiornata.some(b => (b.email || "").trim().toLowerCase() === email);
+            if (!giaPresente) {
+                aggiornata.push({
+                    id: generaProssimoBuilderId(aggiornata),
+                    nome: generaNomeDaEmail(email),
+                    email: email,
+                    discordTag: "",
+                    link: ""
+                });
+            }
+        });
+
+        BUILDERS_CONFIG = aggiornata;
+        salvaBuildersConfig(BUILDERS_CONFIG);
+    }
+
+    function aggiungiNuovoRiquadroBuilderVuoto() {
+        const nuovoId = generaProssimoBuilderId(BUILDERS_CONFIG);
+        const numero = nuovoId.replace("builder_", "");
+        BUILDERS_CONFIG.push({
+            id: nuovoId,
+            nome: `Lavoratore ${numero}`,
+            email: "",
+            discordTag: "",
+            link: ""
+        });
+        salvaBuildersConfig(BUILDERS_CONFIG);
+    }
+
+    async function salvaTicketSuFirestore(ticket) {
+        if (!ticket || !ticket.id || !auth.currentUser) return;
+        try {
+            await setDoc(doc(db, "zelo_tickets", String(ticket.id)), ticket);
+        } catch (err) {
+            console.error("Errore salvataggio ticket su Firestore:", err);
+        }
+    }
+
+    async function eliminaTicketDaFirestore(ticketId) {
+        if (!ticketId || !auth.currentUser) return;
+        try {
+            await deleteDoc(doc(db, "zelo_tickets", String(ticketId)));
+        } catch (err) {
+            console.error("Errore eliminazione ticket da Firestore:", err);
+        }
+    }
+
+    async function salvaStoricoTicketSuFirestore(ticketArchiviato) {
+        if (!ticketArchiviato || !ticketArchiviato.id || !auth.currentUser) return;
+        try {
+            await setDoc(doc(db, "zelo_tickets_history", String(ticketArchiviato.id)), ticketArchiviato);
+        } catch (err) {
+            console.error("Errore salvataggio storico ticket su Firestore:", err);
+        }
+    }
+
+    function fermaAscoltoTicketFirestore() {
+        if (unsubscribeTickets) {
+            unsubscribeTickets();
+            unsubscribeTickets = null;
+        }
+        if (unsubscribeHistory) {
+            unsubscribeHistory();
+            unsubscribeHistory = null;
+        }
+        if (unsubscribeBuildersSettings) {
+            unsubscribeBuildersSettings();
+            unsubscribeBuildersSettings = null;
+        }
+    }
+
+    function avviaAscoltoTicketFirestore() {
+        fermaAscoltoTicketFirestore();
+        if (!auth.currentUser) return;
+
+        unsubscribeTickets = onSnapshot(ticketsCollectionRef, (snapshot) => {
+            const ticketsCloud = snapshot.docs.map(d => d.data());
+            localStorage.setItem("zelo_support_tickets", JSON.stringify(ticketsCloud));
+
+            const user = auth.currentUser;
+            if (user) {
+                aggiornaStatoPianiUtente(user.email);
+                if (ticketSection && !ticketSection.classList.contains("hidden")) {
+                    caricaListaTicketAccessibili();
+                    if (currentActiveTicketId && !isViewingHistoryTicket) {
+                        const aggiornato = ticketsCloud.find(t => t.id === currentActiveTicketId);
+                        if (aggiornato) {
+                            mostraMessaggiChat(aggiornato, false);
+                        }
+                    }
+                }
+            }
+        }, (err) => {
+            console.error("Errore listener ticket Firestore:", err);
+        });
+
+        unsubscribeHistory = onSnapshot(historyCollectionRef, (snapshot) => {
+            const historyCloud = snapshot.docs.map(d => d.data());
+            localStorage.setItem("zelo_tickets_history", JSON.stringify(historyCloud));
+
+            const user = auth.currentUser;
+            if (user && ticketSection && !ticketSection.classList.contains("hidden")) {
+                caricaListaTicketAccessibili();
+            }
+        }, (err) => {
+            console.error("Errore listener storico Firestore:", err);
+        });
+
+        unsubscribeBuildersSettings = onSnapshot(buildersSettingsDocRef, (docSnap) => {
+            if (!docSnap.exists()) return;
+            const data = docSnap.data() || {};
+
+            if (Array.isArray(data.builders) && data.builders.length > 0) {
+                BUILDERS_CONFIG = data.builders.map((b, idx) => ({
+                    id: b.id || `builder_${idx + 1}`,
+                    nome: b.nome || generaNomeDaEmail(b.email),
+                    email: b.email || "",
+                    discordTag: b.discordTag || "",
+                    link: b.link || ""
+                }));
+                salvaBuildersConfig(BUILDERS_CONFIG);
+            }
+
+            if (Array.isArray(data.workerEmails)) {
+                WORKER_EMAILS = data.workerEmails;
+                salvaWorkerEmails(WORKER_EMAILS);
+            }
+
+            if (auth.currentUser) {
+                aggiornaRuoloAccountInUI(auth.currentUser.email);
+                if (isCurrentUserModerator() && document.getElementById("moderator-settings-section")) {
+                    renderImpostazioniModeratori();
+                }
+                if (ticketSection && !ticketSection.classList.contains("hidden")) {
+                    caricaListaTicketAccessibili();
+                    if (currentActiveTicketId && !isViewingHistoryTicket) {
+                        apriConversazioneTicket(currentActiveTicketId, false);
+                    }
+                }
+            }
+        }, (err) => {
+            console.error("Errore listener configurazione lavoratori Firestore:", err);
+        });
+    }
 
     const extraInclusiPerPiano = {
         'Mappa Light': [],
@@ -1535,6 +1734,30 @@
     function isCurrentUserModerator() {
         const user = auth.currentUser;
         return Boolean(user && MODERATOR_EMAILS.includes(user.email));
+    }
+
+    function isCurrentUserWorker(email) {
+        if (!email) return false;
+        const norm = email.trim().toLowerCase();
+        const inLista = WORKER_EMAILS.some(e => (e || "").trim().toLowerCase() === norm);
+        const inBuilders = BUILDERS_CONFIG.some(b => (b.email || "").trim().toLowerCase() === norm);
+        return inLista || inBuilders;
+    }
+
+    function aggiornaRuoloAccountInUI(email) {
+        const accountTypeContainer = document.getElementById('account-type-label');
+        if (!accountTypeContainer || !email) return;
+
+        const isAdmin = MODERATOR_EMAILS.includes(email);
+        const isWorker = isCurrentUserWorker(email);
+
+        if (isAdmin) {
+            accountTypeContainer.innerHTML = `<span class="text-[10px] font-mono uppercase text-red-400 font-bold block"><i class="fa-solid fa-shield-halved mr-1"></i> Account Amministratore</span>`;
+        } else if (isWorker) {
+            accountTypeContainer.innerHTML = `<span class="text-[10px] font-mono uppercase text-yellow-400 font-bold block"><i class="fa-solid fa-hammer mr-1"></i> Account Lavoratore</span>`;
+        } else {
+            accountTypeContainer.innerHTML = `<span class="text-[10px] font-mono uppercase text-gray-400 block">Account attivo</span>`;
+        }
     }
 
     function isValidDiscordWebhookUrl(url) {
@@ -2140,7 +2363,6 @@
         });
     }
 
-    // INVIO TAG LAVORATORE SU DISCORD TRAMITE WEBHOOK DEDICATO
     async function inviaNotificaDiscordBuilder(builderObj, clienteEmail, pianoScelto, showAlert = false, webhookOverride = "") {
         const webhookUrl = (webhookOverride || "").trim() || getDiscordBuilderWebhookUrl();
         if (!webhookUrl) {
@@ -2277,7 +2499,7 @@
                         <i class="fa-solid fa-hammer"></i> Email dei Lavoratori
                     </h4>
                     <p class="text-[11px] text-gray-400">
-                        Scegli quali email hanno accesso come lavoratore ai ticket assegnati.
+                        Aggiungi quante email lavoratori vuoi: per ognuna appare un riquadro dedicato qui sotto per gestire nome, email, tag Discord e link.
                     </p>
 
                     <div class="flex gap-2 min-w-0">
@@ -2341,7 +2563,6 @@
                 </div>
             </div>
 
-            <!-- WEBHOOK NOTIFICA TAG LAVORATORE SELEZIONATO -->
             <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
                 <h4 class="text-sm font-bold text-neonCyan flex items-center gap-2">
                     <i class="fa-brands fa-discord"></i> Webhook Tag Lavoratore Selezionato (Assieme all'Email)
@@ -2377,37 +2598,50 @@
                 </div>
             </div>
 
-            <!-- MODIFICA LINK E TAG DISCORD LAVORATORI -->
-            <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-3 min-w-0">
-                <h4 class="text-sm font-bold text-amber-300 flex items-center gap-2">
-                    <i class="fa-solid fa-link"></i> Link dei Lavoratori (Inviabili in Chat) e Tag Discord
-                </h4>
-                <p class="text-[11px] text-gray-400">
-                    Modifica il nome, l'email, il tag Discord (ID numerico per ping diretto o @tag) e il link di ciascun lavoratore.
-                </p>
+            <div class="bg-darkBg border border-white/10 rounded-2xl p-4 space-y-4 min-w-0">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div>
+                        <h4 class="text-sm font-bold text-amber-300 flex items-center gap-2">
+                            <i class="fa-solid fa-link"></i> Link dei Lavoratori (Inviabili in Chat) e Tag Discord (${BUILDERS_CONFIG.length})
+                        </h4>
+                        <p class="text-[11px] text-gray-400">
+                            Modifica il nome, l'email, il tag Discord (ID numerico per ping diretto o @tag) e il link di ciascun lavoratore.
+                        </p>
+                    </div>
+                    <button type="button" id="mod-add-builder-card-btn" class="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-neonCyan border border-neonCyan/30 font-bold rounded-xl text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5 self-start sm:self-auto shrink-0">
+                        <i class="fa-solid fa-plus"></i> Aggiungi Riquadro Lavoratore
+                    </button>
+                </div>
 
-                <div id="mod-builders-links-list" class="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+                <div id="mod-builders-links-list" class="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
                     ${BUILDERS_CONFIG.map(b => `
-                        <div class="bg-white/5 border border-white/10 rounded-xl p-3 space-y-2 text-xs min-w-0" data-builder-id="${b.id}">
+                        <div class="bg-white/5 border border-white/10 rounded-xl p-4 space-y-2.5 text-xs min-w-0" data-builder-id="${b.id}">
                             <div class="flex items-center justify-between gap-2">
-                                <span class="font-bold text-neonCyan truncate">${b.nome.replace(/</g, '&lt;')}</span>
-                                <span class="text-[10px] font-mono text-gray-400 shrink-0">${b.id}</span>
+                                <span class="font-bold text-neonCyan text-sm truncate">${(b.nome || 'Lavoratore').replace(/</g, '&lt;')}</span>
+                                <div class="flex items-center gap-2 shrink-0">
+                                    <span class="text-[10px] font-mono text-gray-400">${b.id}</span>
+                                    ${BUILDERS_CONFIG.length > 1 ? `
+                                        <button type="button" data-remove-builder-id="${b.id}" class="mod-remove-builder-btn text-red-400 hover:text-red-300 text-[10px] font-bold cursor-pointer">
+                                            <i class="fa-solid fa-xmark"></i> Rimuovi
+                                        </button>
+                                    ` : ''}
+                                </div>
                             </div>
                             <div>
                                 <label class="block text-[10px] font-mono text-gray-400 mb-1">Nome Lavoratore</label>
-                                <input type="text" class="mod-builder-nome w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.nome || '').replace(/"/g, '&quot;')}">
+                                <input type="text" class="mod-builder-nome w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.nome || '').replace(/"/g, '&quot;')}">
                             </div>
                             <div>
                                 <label class="block text-[10px] font-mono text-gray-400 mb-1">Email Lavoratore</label>
-                                <input type="email" class="mod-builder-email w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.email || '').replace(/"/g, '&quot;')}">
+                                <input type="email" class="mod-builder-email w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.email || '').replace(/"/g, '&quot;')}">
                             </div>
                             <div>
                                 <label class="block text-[10px] font-mono text-gray-400 mb-1">Tag Discord Lavoratore (ID o @tag)</label>
-                                <input type="text" placeholder="Es. 123456789012345678 oppure @nomeutente" class="mod-builder-discord-tag w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.discordTag || '').replace(/"/g, '&quot;')}">
+                                <input type="text" placeholder="Es. 123456789012345678 oppure @nomeutente" class="mod-builder-discord-tag w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.discordTag || '').replace(/"/g, '&quot;')}">
                             </div>
                             <div>
                                 <label class="block text-[10px] font-mono text-gray-400 mb-1">Link Lavoratore</label>
-                                <input type="url" class="mod-builder-link w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.link || '').replace(/"/g, '&quot;')}">
+                                <input type="url" class="mod-builder-link w-full min-w-0 bg-black/40 border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-neonCyan" value="${(b.link || '').replace(/"/g, '&quot;')}">
                             </div>
                         </div>
                     `).join('')}
@@ -2427,20 +2661,36 @@
             targetContainer.appendChild(section);
         }
 
+        function leggiRiquadriCorrentiDalDOM() {
+            const cards = section.querySelectorAll('#mod-builders-links-list > div[data-builder-id]');
+            return Array.from(cards).map(card => ({
+                id: card.getAttribute('data-builder-id'),
+                nome: card.querySelector('.mod-builder-nome').value.trim(),
+                email: card.querySelector('.mod-builder-email').value.trim(),
+                discordTag: card.querySelector('.mod-builder-discord-tag').value.trim(),
+                link: card.querySelector('.mod-builder-link').value.trim()
+            }));
+        }
+
         const addWorkerBtn = document.getElementById('mod-add-worker-btn');
         const newWorkerInput = document.getElementById('mod-new-worker-email');
         if (addWorkerBtn && newWorkerInput) {
-            addWorkerBtn.addEventListener('click', () => {
+            addWorkerBtn.addEventListener('click', async () => {
                 if (!isCurrentUserModerator()) return;
                 const emailVal = newWorkerInput.value.trim().toLowerCase();
                 if (!emailVal || !emailVal.includes('@')) {
                     alert("Inserisci un'email valida per il lavoratore.");
                     return;
                 }
-                if (!WORKER_EMAILS.includes(emailVal)) {
+
+                BUILDERS_CONFIG = leggiRiquadriCorrentiDalDOM();
+                if (!WORKER_EMAILS.some(e => (e || "").trim().toLowerCase() === emailVal)) {
                     WORKER_EMAILS.push(emailVal);
                     salvaWorkerEmails(WORKER_EMAILS);
                 }
+                sincronizzaRiquadriConEmailLavoratori(WORKER_EMAILS);
+                await salvaConfigurazioneLavoratoriSuFirestore(BUILDERS_CONFIG, WORKER_EMAILS);
+
                 newWorkerInput.value = '';
                 renderImpostazioniModeratori();
                 caricaListaTicketAccessibili();
@@ -2448,13 +2698,39 @@
         }
 
         section.querySelectorAll('.mod-remove-worker-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
+            btn.addEventListener('click', async () => {
                 if (!isCurrentUserModerator()) return;
-                const targetEmail = btn.getAttribute('data-worker-email');
-                WORKER_EMAILS = WORKER_EMAILS.filter(e => e !== targetEmail);
+                const targetEmail = (btn.getAttribute('data-worker-email') || "").trim().toLowerCase();
+                BUILDERS_CONFIG = leggiRiquadriCorrentiDalDOM();
+                WORKER_EMAILS = WORKER_EMAILS.filter(e => (e || "").trim().toLowerCase() !== targetEmail);
                 salvaWorkerEmails(WORKER_EMAILS);
+                await salvaConfigurazioneLavoratoriSuFirestore(BUILDERS_CONFIG, WORKER_EMAILS);
+
                 renderImpostazioniModeratori();
                 caricaListaTicketAccessibili();
+            });
+        });
+
+        const addBuilderCardBtn = document.getElementById('mod-add-builder-card-btn');
+        if (addBuilderCardBtn) {
+            addBuilderCardBtn.addEventListener('click', () => {
+                if (!isCurrentUserModerator()) return;
+                BUILDERS_CONFIG = leggiRiquadriCorrentiDalDOM();
+                aggiungiNuovoRiquadroBuilderVuoto();
+                renderImpostazioniModeratori();
+            });
+        }
+
+        section.querySelectorAll('.mod-remove-builder-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                if (!isCurrentUserModerator()) return;
+                const removeId = btn.getAttribute('data-remove-builder-id');
+                const attuali = leggiRiquadriCorrentiDalDOM();
+                if (attuali.length <= 1) return;
+                BUILDERS_CONFIG = attuali.filter(b => b.id !== removeId);
+                salvaBuildersConfig(BUILDERS_CONFIG);
+                await salvaConfigurazioneLavoratoriSuFirestore(BUILDERS_CONFIG, WORKER_EMAILS);
+                renderImpostazioniModeratori();
             });
         });
 
@@ -2538,7 +2814,6 @@
             });
         }
 
-        // Gestione Webhook Assegnazione Lavoratore (Tag Discord)
         const builderWebhookSelect = document.getElementById('mod-builder-webhook-select');
         const newBuilderWebhookName = document.getElementById('mod-new-builder-webhook-name');
         const newBuilderWebhookUrl = document.getElementById('mod-new-builder-webhook-url');
@@ -2623,34 +2898,36 @@
 
         const saveBuildersBtn = document.getElementById('mod-save-builders-btn');
         if (saveBuildersBtn) {
-            saveBuildersBtn.addEventListener('click', () => {
+            saveBuildersBtn.addEventListener('click', async () => {
                 if (!isCurrentUserModerator()) return;
-                const cards = section.querySelectorAll('#mod-builders-links-list > div[data-builder-id]');
+                const lette = leggiRiquadriCorrentiDalDOM();
                 const aggiornati = [];
 
-                cards.forEach(card => {
-                    const id = card.getAttribute('data-builder-id');
-                    const nomeVal = card.querySelector('.mod-builder-nome').value.trim();
-                    const emailVal = card.querySelector('.mod-builder-email').value.trim();
-                    const tagVal = card.querySelector('.mod-builder-discord-tag').value.trim();
-                    const linkVal = card.querySelector('.mod-builder-link').value.trim();
+                lette.forEach((item, idx) => {
+                    const emailVal = item.email.trim();
+                    const emailNorm = emailVal.toLowerCase();
 
-                    if (emailVal && !WORKER_EMAILS.includes(emailVal) && !MODERATOR_EMAILS.includes(emailVal)) {
-                        WORKER_EMAILS.push(emailVal);
+                    if (
+                        emailNorm &&
+                        !WORKER_EMAILS.some(e => (e || "").trim().toLowerCase() === emailNorm) &&
+                        !MODERATOR_EMAILS.some(e => (e || "").trim().toLowerCase() === emailNorm)
+                    ) {
+                        WORKER_EMAILS.push(emailNorm);
                     }
 
                     aggiornati.push({
-                        id: id,
-                        nome: nomeVal || 'Builder',
+                        id: item.id || `builder_${idx + 1}`,
+                        nome: item.nome || generaNomeDaEmail(emailVal),
                         email: emailVal,
-                        discordTag: tagVal,
-                        link: linkVal
+                        discordTag: item.discordTag,
+                        link: item.link
                     });
                 });
 
                 BUILDERS_CONFIG = aggiornati;
                 salvaBuildersConfig(BUILDERS_CONFIG);
                 salvaWorkerEmails(WORKER_EMAILS);
+                await salvaConfigurazioneLavoratoriSuFirestore(BUILDERS_CONFIG, WORKER_EMAILS);
 
                 alert("Link, tag Discord e configurazione dei lavoratori salvati!");
                 renderImpostazioniModeratori();
@@ -3087,6 +3364,7 @@
                         commento: commento
                     };
                     localStorage.setItem('zelo_tickets_history', JSON.stringify(history));
+                    await salvaStoricoTicketSuFirestore(history[hIndex]);
                 }
 
                 const updatedPending = pendingReviews.filter(r => r.ticketId !== userPending.ticketId);
@@ -3211,6 +3489,7 @@
             };
             tickets.push(userTicket);
             localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+            salvaTicketSuFirestore(userTicket);
         }
 
         isViewingHistoryTicket = false;
@@ -3238,7 +3517,7 @@
     window.confermaSceltaBuilder = function(ticketId) {
         const selectedRadio = document.querySelector(`input[name="builder_choice_${ticketId}"]:checked`);
         if (!selectedRadio) {
-            alert("Seleziona prima una delle due caselle!");
+            alert("Seleziona prima una delle caselle!");
             return;
         }
 
@@ -3261,6 +3540,7 @@
         });
 
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+        salvaTicketSuFirestore(ticket);
 
         inviaNotificaEmailBuilder(builderObj.email, builderObj.nome, ticket.email, ticket.piano, builderObj.discordTag || "");
         inviaNotificaDiscordBuilder(builderObj, ticket.email, ticket.piano, false);
@@ -3279,12 +3559,12 @@
         let ticket = tickets.find(t => t.id === ticketId);
         if (!ticket) return;
 
-        if (ticket.assegnatoA !== user.email) {
+        if ((ticket.assegnatoA || "").trim().toLowerCase() !== user.email.trim().toLowerCase()) {
             alert("Solo il lavoratore selezionato può inviare questo link.");
             return;
         }
 
-        const builderObj = BUILDERS_CONFIG.find(b => b.email === user.email);
+        const builderObj = BUILDERS_CONFIG.find(b => (b.email || "").trim().toLowerCase() === user.email.trim().toLowerCase());
         if (!builderObj || !builderObj.link) {
             alert("Nessun link configurato per questo lavoratore.");
             return;
@@ -3297,11 +3577,12 @@
         });
 
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+        salvaTicketSuFirestore(ticket);
         mostraMessaggiChat(ticket, false);
         caricaListaTicketAccessibili();
     }
 
-    function archiviaTicketNelloStorico(ticket, confermatoDaEmail, haAcquistato) {
+    async function archiviaTicketNelloStorico(ticket, confermatoDaEmail, haAcquistato) {
         const history = JSON.parse(localStorage.getItem('zelo_tickets_history') || '[]');
         const oraChiusura = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         const dataChiusura = new Date().toLocaleDateString('it-IT');
@@ -3326,6 +3607,7 @@
 
         history.unshift(ticketArchiviato);
         localStorage.setItem('zelo_tickets_history', JSON.stringify(history));
+        await salvaStoricoTicketSuFirestore(ticketArchiviato);
     }
 
     function caricaListaTicketAccessibili() {
@@ -3333,7 +3615,7 @@
         if (!user) return;
 
         const isModerator = MODERATOR_EMAILS.includes(user.email);
-        const isWorker = WORKER_EMAILS.includes(user.email);
+        const isWorker = isCurrentUserWorker(user.email);
         let tickets = JSON.parse(localStorage.getItem('zelo_support_tickets') || '[]');
         let historyTickets = JSON.parse(localStorage.getItem('zelo_tickets_history') || '[]');
 
@@ -3342,7 +3624,7 @@
         if (isModerator) {
             ticketsVisibili = tickets;
         } else if (isWorker) {
-            ticketsVisibili = tickets.filter(t => t.assegnatoA === user.email);
+            ticketsVisibili = tickets.filter(t => (t.assegnatoA || "").trim().toLowerCase() === user.email.trim().toLowerCase());
         } else {
             ticketsVisibili = tickets.filter(t => t.email === user.email);
         }
@@ -3516,6 +3798,7 @@
         }
 
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+        salvaTicketSuFirestore(ticket);
         caricaListaTicketAccessibili();
         if (currentActiveTicketId === ticketId) {
             apriConversazioneTicket(ticketId, false);
@@ -3529,7 +3812,7 @@
         }
     }
 
-    window.finalizzaChiusuraConEsito = function(ticketId, haAcquistato) {
+    window.finalizzaChiusuraConEsito = async function(ticketId, haAcquistato) {
         const user = auth.currentUser;
         if (!user) return;
 
@@ -3537,7 +3820,7 @@
         let ticket = tickets.find(t => t.id === ticketId);
         if (!ticket) return;
 
-        archiviaTicketNelloStorico(ticket, ticket.chiusuraConfermataDa || user.email, haAcquistato);
+        await archiviaTicketNelloStorico(ticket, ticket.chiusuraConfermataDa || user.email, haAcquistato);
 
         if (haAcquistato) {
             const pendingReviews = JSON.parse(localStorage.getItem('zelo_pending_reviews') || '[]');
@@ -3555,6 +3838,7 @@
 
         tickets = tickets.filter(t => t.id !== ticketId);
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+        await eliminaTicketDaFirestore(ticketId);
 
         if (currentActiveTicketId === ticketId) {
             currentActiveTicketId = null;
@@ -3655,9 +3939,9 @@
         const user = auth.currentUser;
         if (!user || isHistory || !ticket.assegnatoA) return;
 
-        if (user.email !== ticket.assegnatoA) return;
+        if ((ticket.assegnatoA || "").trim().toLowerCase() !== user.email.trim().toLowerCase()) return;
 
-        const builderObj = BUILDERS_CONFIG.find(b => b.email === user.email);
+        const builderObj = BUILDERS_CONFIG.find(b => (b.email || "").trim().toLowerCase() === user.email.trim().toLowerCase());
         if (!builderObj || !builderObj.link) return;
 
         const container = document.createElement('div');
@@ -3709,13 +3993,13 @@
 
                     const giaAssegnato = Boolean(ticket.assegnatoA);
 
-                    let caselleHtml = `<div class="grid grid-cols-2 gap-3 pt-1">`;
+                    let caselleHtml = `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">`;
                     BUILDERS_CONFIG.forEach(b => {
-                        const isChecked = ticket.assegnatoA === b.email ? 'checked' : '';
+                        const isChecked = (ticket.assegnatoA || "").trim().toLowerCase() === (b.email || "").trim().toLowerCase() && Boolean(b.email) ? 'checked' : '';
                         const isDisabled = (giaAssegnato || isHistory) ? 'disabled' : '';
                         caselleHtml += `
-                            <label class="flex flex-col items-center justify-center p-3 rounded-lg border ${ticket.assegnatoA === b.email ? 'border-neonCyan bg-neonCyan/20' : 'border-white/20 bg-darkBg'} cursor-pointer hover:border-neonCyan transition-all">
-                                <span class="font-bold text-neonCyan mb-2 text-sm">${b.nome}</span>
+                            <label class="flex flex-col items-center justify-center p-3 rounded-lg border ${isChecked ? 'border-neonCyan bg-neonCyan/20' : 'border-white/20 bg-darkBg'} cursor-pointer hover:border-neonCyan transition-all">
+                                <span class="font-bold text-neonCyan mb-2 text-sm">${(b.nome || 'Lavoratore').replace(/</g, '&lt;')}</span>
                                 <input type="radio" name="builder_choice_${ticket.id}" value="${b.id}" ${isChecked} ${isDisabled} class="w-4 h-4 accent-neonCyan cursor-pointer">
                             </label>
                         `;
@@ -3817,6 +4101,7 @@
 
             ticket.messaggi.push(nuovoMessaggio);
             localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
+            salvaTicketSuFirestore(ticket);
 
             if (chatReplyInput) chatReplyInput.value = '';
             pendingAttachment = null;
@@ -3874,25 +4159,13 @@
             profileInitial.textContent = user.email.charAt(0).toUpperCase();
 
             dropdownUserEmail.textContent = user.email;
-
-            const accountTypeContainer = document.getElementById('account-type-label');
-            const isAdmin = MODERATOR_EMAILS.includes(user.email);
-            const isWorker = WORKER_EMAILS.includes(user.email);
-
-            if (accountTypeContainer) {
-                if (isAdmin) {
-                    accountTypeContainer.innerHTML = `<span class="text-[10px] font-mono uppercase text-red-400 font-bold block"><i class="fa-solid fa-shield-halved mr-1"></i> Account Amministratore</span>`;
-                } else if (isWorker) {
-                    accountTypeContainer.innerHTML = `<span class="text-[10px] font-mono uppercase text-yellow-400 font-bold block"><i class="fa-solid fa-hammer mr-1"></i> Account Lavoratore</span>`;
-                } else {
-                    accountTypeContainer.innerHTML = `<span class="text-[10px] font-mono uppercase text-gray-400 block">Account attivo</span>`;
-                }
-            }
+            aggiornaRuoloAccountInUI(user.email);
 
             if (headerTicketsLink) {
                 headerTicketsLink.classList.remove('hidden');
             }
 
+            avviaAscoltoTicketFirestore();
             aggiornaVisibilitaPulsanteModeratori();
             aggiornaStatoPianiUtente(user.email);
             renderBoxRecensionePendente();
@@ -3901,6 +4174,7 @@
 
             salvaAccountLocale(user.email);
         } else {
+            fermaAscoltoTicketFirestore();
             openBtn.classList.remove('hidden');
             profileIcon.classList.remove('hidden');
             profileInitial.classList.add('hidden');
