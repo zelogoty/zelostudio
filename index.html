@@ -1405,10 +1405,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
     const EMAILJS_TEMPLATE_ID = "template_j0nwqjl";
 
     // URL Webhook opzionale preconfigurato per il canale Discord delle recensioni
-    const DISCORD_REVIEWS_WEBHOOK_URL = "";
+    const DISCORD_REVIEWS_WEBHOOK_URL = "https://discord.com/api/webhooks/1580942491140628530/F47_qMUOBTtcqe_lYovaMc3aVthJcuoVUwGQZEa7EoeTs_q-2zX-q4CQ4SGGOHczvxs4";
 
     // URL Webhook opzionale preconfigurato per notificare il tag del lavoratore selezionato nel ticket
-    const DISCORD_BUILDER_WEBHOOK_URL = "";
+    const DISCORD_BUILDER_WEBHOOK_URL = "https://discord.com/api/webhooks/1582415557838376981/vCmhLA6qlPqZNYnIxCXRNd8fNS51mLhVvqeew8eF8WCpDT_3oagbyYT_7Xgk--Mu2NKu";
 
     const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
 
@@ -1568,8 +1568,12 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
                     caricaListaTicketAccessibili();
                     if (currentActiveTicketId && !isViewingHistoryTicket) {
                         const aggiornato = ticketsCloud.find(t => t.id === currentActiveTicketId);
-                        if (aggiornato) {
-                            mostraMessaggiChat(aggiornato, false);
+                        if (aggiornato && !aggiornato.inAttesaEsitoAcquisto) {
+                            const currentCount = chatMessagesContainer ? chatMessagesContainer.children.length : 0;
+                            const nextCount = (aggiornato.messaggi || []).length;
+                            if (currentCount !== nextCount) {
+                                mostraMessaggiChat(aggiornato, false);
+                            }
                         }
                     }
                 }
@@ -3514,7 +3518,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         }
     }
 
-    window.confermaSceltaBuilder = function(ticketId) {
+window.confermaSceltaBuilder = async function(ticketId) {
         const selectedRadio = document.querySelector(`input[name="builder_choice_${ticketId}"]:checked`);
         if (!selectedRadio) {
             alert("Seleziona prima una delle caselle!");
@@ -3540,18 +3544,16 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         });
 
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
-        salvaTicketSuFirestore(ticket);
+        await salvaTicketSuFirestore(ticket);
 
         inviaNotificaEmailBuilder(builderObj.email, builderObj.nome, ticket.email, ticket.piano, builderObj.discordTag || "");
-        inviaNotificaDiscordBuilder(builderObj, ticket.email, ticket.piano, false);
+        await inviaNotificaDiscordBuilder(builderObj, ticket.email, ticket.piano, false);
 
-        mostraMessaggiChat(ticket);
+        mostraMessaggiChat(ticket, false);
         caricaListaTicketAccessibili();
     }
 
-    window.inviaLinkBuilderInChat = function(ticketId) {
-        if (isViewingHistoryTicket) return;
-
+    window.finalizzaChiusuraConEsito = async function(ticketId, haAcquistato) {
         const user = auth.currentUser;
         if (!user) return;
 
@@ -3559,27 +3561,39 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebas
         let ticket = tickets.find(t => t.id === ticketId);
         if (!ticket) return;
 
-        if ((ticket.assegnatoA || "").trim().toLowerCase() !== user.email.trim().toLowerCase()) {
-            alert("Solo il lavoratore selezionato può inviare questo link.");
-            return;
-        }
-
-        const builderObj = BUILDERS_CONFIG.find(b => (b.email || "").trim().toLowerCase() === user.email.trim().toLowerCase());
-        if (!builderObj || !builderObj.link) {
-            alert("Nessun link configurato per questo lavoratore.");
-            return;
-        }
-
-        ticket.messaggi.push({
-            mittente: user.email,
-            testo: `Link di ${builderObj.nome}: ${builderObj.link}`,
-            data: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        });
-
+        tickets = tickets.filter(t => t.id !== ticketId);
         localStorage.setItem('zelo_support_tickets', JSON.stringify(tickets));
-        salvaTicketSuFirestore(ticket);
-        mostraMessaggiChat(ticket, false);
+
+        if (currentActiveTicketId === ticketId) {
+            currentActiveTicketId = null;
+            if (ticketUserChatView) ticketUserChatView.classList.add('hidden');
+        }
+
+        try {
+            await archiviaTicketNelloStorico(ticket, ticket.chiusuraConfermataDa || user.email, haAcquistato);
+            await eliminaTicketDaFirestore(ticketId);
+        } catch (err) {
+            console.error("Errore durante la chiusura su Firestore:", err);
+        }
+
+        if (haAcquistato) {
+            const pendingReviews = JSON.parse(localStorage.getItem('zelo_pending_reviews') || '[]');
+            if (!pendingReviews.some(r => r.ticketId === ticket.id)) {
+                pendingReviews.push({
+                    ticketId: ticket.id,
+                    clienteEmail: ticket.email,
+                    piano: ticket.piano,
+                    builderNome: ticket.assegnatoNome || null,
+                    builderEmail: ticket.assegnatoA || null
+                });
+                localStorage.setItem('zelo_pending_reviews', JSON.stringify(pendingReviews));
+            }
+        }
+
+        aggiornaStatoPianiUtente(user.email);
+        renderBoxRecensionePendente();
         caricaListaTicketAccessibili();
+        renderStoricoRecensioniEDiscord();
     }
 
     async function archiviaTicketNelloStorico(ticket, confermatoDaEmail, haAcquistato) {
